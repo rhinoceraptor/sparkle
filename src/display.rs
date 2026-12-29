@@ -1,6 +1,4 @@
-//! Shows the controller's status on a 480x320 ST7796 display.
-
-use core::fmt::Write;
+//! Drives the 480x320 ST7796S display.
 
 use defmt::unwrap;
 use embassy_rp::Peri;
@@ -11,25 +9,15 @@ use embassy_rp::time::Hertz;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Receiver;
 use embassy_time::Delay;
-use embedded_graphics::mono_font::MonoTextStyle;
-use embedded_graphics::pixelcolor::Rgb565;
-use embedded_graphics::prelude::*;
-use embedded_graphics::text::Text;
 use embedded_hal_bus::spi::ExclusiveDevice;
-use heapless::String;
 use mipidsi::Builder;
 use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
-use profont::PROFONT_24_POINT;
 
-use crate::Status;
+use crate::ui::{self, Status};
 
 const FREQUENCY: u32 = 62_500_000;
-/// Before rotation.
-const WIDTH: u16 = 320;
-const HEIGHT: u16 = 480;
-const TEXT_POSITION: Point = Point::new(100, 100);
 
 pub struct Pins {
     pub clk: Peri<'static, PIN_18>,
@@ -58,36 +46,16 @@ pub async fn run(
 
     let mut display = Builder::new(ST7796, interface)
         .reset_pin(Output::new(pins.rst, Level::High))
-        .display_size(WIDTH, HEIGHT)
+        // The size before rotation.
+        .display_size(ui::SCREEN.height as u16, ui::SCREEN.width as u16)
         .color_order(ColorOrder::Bgr)
         .orientation(Orientation::new().rotate(Rotation::Deg90).flip_horizontal())
         .init(&mut Delay)
         .unwrap();
-    display.clear(Rgb565::BLACK).unwrap();
+    ui::draw_initial(&mut display).unwrap();
     backlight.set_high();
 
-    let style = MonoTextStyle::new(&PROFONT_24_POINT, Rgb565::WHITE);
     loop {
-        let text = describe(&status.receive().await);
-        display.clear(Rgb565::BLACK).unwrap();
-        Text::new(&text, TEXT_POSITION, style)
-            .draw(&mut display)
-            .unwrap();
+        ui::draw_status(&mut display, &status.receive().await).unwrap();
     }
-}
-
-fn describe(status: &Status) -> String<48> {
-    let mut text = String::new();
-    let result = match status {
-        Status::Starting => text.write_str("Starting..."),
-        Status::Scanning => text.write_str("Scanning..."),
-        Status::Connecting => text.write_str("Connecting..."),
-        Status::Connected => text.write_str("Connected!"),
-        Status::AmpName(name) => text.write_str(name),
-        Status::Preset(preset) => write!(text, "Preset {preset}"),
-        Status::Disconnected => text.write_str("Disconnected"),
-    };
-    // Only fails if the text is too long, and then it's cut short.
-    result.ok();
-    text
 }

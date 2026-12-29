@@ -9,8 +9,8 @@ use embassy_time::{Duration, Timer, with_timeout};
 use spark_protocol::{Command, Encoder, Message};
 use trouble_host::prelude::*;
 
-use crate::Status;
 use crate::radio::BleController;
+use crate::ui::Status;
 
 const SERVICE: u16 = 0xFFC0;
 const WRITE_CHARACTERISTIC: u16 = 0xFFC1;

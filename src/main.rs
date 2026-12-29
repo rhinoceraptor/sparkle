@@ -7,29 +7,18 @@
 mod ble;
 mod display;
 mod radio;
-
-use core::num::NonZeroU8;
+mod touch;
+mod ui;
 
 use defmt::unwrap;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
-use embassy_time::Timer;
 use panic_probe as _;
-use spark_protocol::{AmpName, Command};
+use spark_protocol::Command;
 
-/// What the controller is doing, for the display.
-#[derive(Clone)]
-pub enum Status {
-    Starting,
-    Scanning,
-    Connecting,
-    Connected,
-    AmpName(AmpName),
-    Preset(NonZeroU8),
-    Disconnected,
-}
+use crate::ui::Status;
 
 /// Commands to send to the amp. They are dropped while it isn't connected.
 static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
@@ -54,6 +43,17 @@ async fn main(spawner: Spawner) {
         p.SPI0,
         STATUS.receiver(),
     )));
+    spawner.spawn(unwrap!(touch::run(
+        touch::Pins {
+            clk: p.PIN_10,
+            mosi: p.PIN_11,
+            miso: p.PIN_12,
+            cs: p.PIN_13,
+            irq: p.PIN_14,
+        },
+        p.SPI1,
+        COMMANDS.sender(),
+    )));
     STATUS.send(Status::Starting).await;
 
     let (controller, _control) = radio::init(
@@ -70,19 +70,5 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
-    spawner.spawn(unwrap!(cycle_presets()));
     ble::run(controller, COMMANDS.receiver(), STATUS.sender()).await
-}
-
-/// Stands in for real controls: steps through the amp's four presets.
-#[embassy_executor::task]
-async fn cycle_presets() -> ! {
-    loop {
-        for preset in 1..=4 {
-            Timer::after_secs(2).await;
-            COMMANDS
-                .send(Command::SetHardwarePreset(unwrap!(NonZeroU8::new(preset))))
-                .await;
-        }
-    }
 }

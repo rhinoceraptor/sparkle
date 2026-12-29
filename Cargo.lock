@@ -1355,7 +1355,6 @@ dependencies = [
  "embedded-graphics",
  "embedded-hal-bus",
  "embedded-io",
- "heapless 0.9.4",
  "mipidsi",
  "panic-probe",
  "portable-atomic",

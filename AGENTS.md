@@ -18,11 +18,14 @@ all checks, but has not been run on hardware yet.
 
 - `spark-protocol/`: the amp's message format. No hardware dependencies, so it
   is tested on the host.
-- `src/main.rs`: pin assignments, the `COMMANDS` and `STATUS` channels, and
-  `cycle_presets`, a stand-in for real controls.
+- `src/main.rs`: pin assignments, and the `COMMANDS` and `STATUS` channels.
 - `src/radio.rs`: brings up the CYW43439 as a BLE controller.
 - `src/ble.rs`: scan, connect, exchange messages, reconnect.
-- `src/display.rs`: shows `Status` on a 480x320 ST7796 over SPI0.
+- `src/ui.rs`: `Status`, the screen layout, and which button is where. Doesn't
+  touch the hardware, so it can be rendered on a PC.
+- `src/display.rs`: drives the 480x320 ST7796S over SPI0.
+- `src/touch.rs`: reads the XPT2046 resistive touch controller over SPI1, and
+  sends a command when a preset button is tapped.
 - `cyw43-firmware/`: embedded at compile time. Keep it in git (flakes only see
   tracked files), along with its licence.
 
@@ -56,11 +59,15 @@ If the firmware is updated, take it from the pinned Embassy revision.
 
 ## Hardware
 
-- Display: CLK 18, MOSI 19, CS 17, DC 20, RST 21, backlight 22. These were
-  chosen during the port and haven't been checked against real wiring.
+- The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
+  It was chosen during the port and hasn't been checked on real hardware.
+- The touch calibration constants in `src/touch.rs` are typical values, not
+  measured ones.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
   0 and 1 drive it.
-- Display writes block the executor, for roughly 40 ms per full redraw.
+- Display writes block the executor, for roughly 40 ms per full redraw
+  (calculated from the SPI speed). After startup only the title or the buttons
+  are redrawn.
 
 ## Spark protocol
 
