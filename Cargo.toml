@@ -1,5 +1,5 @@
 [workspace]
-members = ["amp-list", "spark-protocol", "touch-calibration"]
+members = ["crates/*"]
 
 [package]
 name = "sparkle"
@@ -12,9 +12,9 @@ test = false
 bench = false
 
 [dependencies]
-amp-list = { path = "amp-list" }
-spark-protocol = { path = "spark-protocol" }
-touch-calibration = { path = "touch-calibration" }
+amp-list = { path = "crates/amp-list" }
+spark-protocol = { path = "crates/spark-protocol" }
+touch-calibration = { path = "crates/touch-calibration" }
 
 embassy-executor = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1.2"

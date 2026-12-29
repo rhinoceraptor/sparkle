@@ -16,11 +16,11 @@ Spark 2, but not yet with a Spark 40.
 
 ## Layout
 
-- `spark-protocol/`: the amp's message format. No hardware dependencies, so it
+- `crates/spark-protocol/`: the amp's message format. No hardware dependencies, so it
   is tested on the host.
-- `amp-list/`: which amps are nearby, and which is selected. Also tested on the
+- `crates/amp-list/`: which amps are nearby, and which is selected. Also tested on the
   host.
-- `touch-calibration/`: works out the touch calibration from four taps, and its
+- `crates/touch-calibration/`: works out the touch calibration from four taps, and its
   stored format. Also tested on the host.
 - `src/main.rs`: pin assignments, and the `COMMANDS`, `SELECTION` and `STATUS`
   that connect the tasks.
