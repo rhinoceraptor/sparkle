@@ -21,6 +21,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "amp-list"
+version = "0.1.0"
+dependencies = [
+ "spark-protocol",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1340,6 +1347,7 @@ dependencies = [
 name = "sparkle"
 version = "0.1.0"
 dependencies = [
+ "amp-list",
  "bt-hci",
  "cortex-m",
  "cortex-m-rt",

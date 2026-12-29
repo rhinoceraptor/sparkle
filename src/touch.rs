@@ -1,5 +1,5 @@
-//! Reads the display's XPT2046 resistive touch controller, and turns taps on
-//! the preset buttons into commands.
+//! Reads the display's XPT2046 resistive touch controller, and passes on
+//! taps on the buttons.
 
 use defmt::{debug, info, unwrap, warn};
 use embassy_rp::gpio::{self, Input, Level, Output, Pull};
@@ -10,13 +10,14 @@ use embassy_rp::time::Hertz;
 use embassy_rp::{Peri, bind_interrupts};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
+use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_graphics::prelude::Point;
 use spark_protocol::Command;
 use touch_calibration::{Calibration, Raw, targets};
 
 use crate::display::Display;
-use crate::ui;
+use crate::ui::{self, Button};
 
 bind_interrupts!(struct Irqs {
     IO_IRQ_BANK0 => gpio::InterruptHandler<PIN_14>;
@@ -49,6 +50,7 @@ pub async fn run(
     mut touch: Touch,
     calibration: Calibration,
     commands: Sender<'static, CriticalSectionRawMutex, Command, 4>,
+    selection: &'static Signal<CriticalSectionRawMutex, usize>,
 ) -> ! {
     loop {
         // Each touch counts once, however long it is.
@@ -56,12 +58,15 @@ pub async fn run(
         let raw = touch.tap().await;
         let (x, y) = calibration.to_screen(raw, SCREEN);
         debug!("Touched {}, {} (raw {})", x, y, raw);
-        if let Some(preset) = ui::preset_at(Point::new(x, y))
-            && commands
-                .try_send(Command::SetHardwarePreset(preset))
-                .is_err()
-        {
-            warn!("Too many commands are waiting, ignoring this one");
+        match ui::button_at(Point::new(x, y)) {
+            Some(Button::Amp(slot)) => selection.signal(slot),
+            Some(Button::Preset(preset)) => {
+                let command = Command::SetHardwarePreset(preset);
+                if commands.try_send(command).is_err() {
+                    warn!("Too many commands are waiting, ignoring this one");
+                }
+            }
+            None => {}
         }
     }
 }

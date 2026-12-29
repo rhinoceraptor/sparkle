@@ -16,6 +16,7 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
 use panic_probe as _;
 use spark_protocol::Command;
 
@@ -25,6 +26,8 @@ use crate::ui::Status;
 
 /// Commands to send to the amp. They are dropped while it isn't connected.
 static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
+/// The slot of the amp that was tapped last.
+static SELECTION: Signal<CriticalSectionRawMutex, usize> = Signal::new();
 static STATUS: Channel<CriticalSectionRawMutex, Status, 4> = Channel::new();
 
 #[embassy_executor::main(
@@ -68,7 +71,12 @@ async fn main(spawner: Spawner) {
     };
 
     spawner.spawn(unwrap!(display::run(display, STATUS.receiver())));
-    spawner.spawn(unwrap!(touch::run(touch, calibration, COMMANDS.sender())));
+    spawner.spawn(unwrap!(touch::run(
+        touch,
+        calibration,
+        COMMANDS.sender(),
+        &SELECTION
+    )));
     STATUS.send(Status::Starting).await;
 
     let (controller, _control) = radio::init(
@@ -85,5 +93,5 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
-    ble::run(controller, COMMANDS.receiver(), STATUS.sender()).await
+    ble::run(controller, COMMANDS.receiver(), &SELECTION, STATUS.sender()).await
 }

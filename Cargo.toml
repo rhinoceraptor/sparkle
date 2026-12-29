@@ -1,5 +1,5 @@
 [workspace]
-members = ["spark-protocol", "touch-calibration"]
+members = ["amp-list", "spark-protocol", "touch-calibration"]
 
 [package]
 name = "sparkle"
@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+amp-list = { path = "amp-list" }
 spark-protocol = { path = "spark-protocol" }
 touch-calibration = { path = "touch-calibration" }
 

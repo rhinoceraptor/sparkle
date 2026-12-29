@@ -1,10 +1,15 @@
 # sparkle
 
 A Bluetooth controller for Positive Grid Spark guitar amps, on the Raspberry Pi
-Pico 2 W. It connects to the amp, shows its name, and switches between its four
-presets from a touch screen.
+Pico 2 W, with a touch screen:
 
-It hasn't been tested on hardware yet.
+- The bar along the top lists the amps nearby, up to four. Tap one to connect to
+  it, or to switch to it from another. Amps that disappear are removed. If the
+  selected amp comes back, it reconnects to it.
+- The buttons on the left switch between the amp's four presets, and show which
+  one it's on.
+
+It works with a Spark 2. The Spark 40 doesn't work yet.
 
 ## Wiring
 

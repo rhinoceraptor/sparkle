@@ -19,6 +19,9 @@ const CHUNK_START: [u8; 2] = [0xF0, 0x01];
 const CHUNK_HEADER_LEN: usize = 6;
 const CHUNK_END: u8 = 0xF7;
 
+/// Stands for settings that aren't stored as a preset.
+const UNSAVED_PRESET: u8 = 0x7F;
+
 const MAX_PAYLOAD_LEN: usize = 2;
 /// The payload, plus one byte of high bits for every seven bytes.
 const MAX_PACKED_LEN: usize = MAX_PAYLOAD_LEN + MAX_PAYLOAD_LEN.div_ceil(7);
@@ -33,6 +36,8 @@ pub type AmpName = String<32>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     GetAmpName,
+    /// Ask which preset the amp is on.
+    GetHardwarePreset,
     /// Switch to a preset stored on the amp, numbered from 1 as on its buttons.
     SetHardwarePreset(NonZeroU8),
 }
@@ -41,6 +46,10 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     AmpName(AmpName),
+    /// The preset that the amp is on, either because we asked or because it was
+    /// changed on the amp. `None` if its settings aren't those of a stored
+    /// preset.
+    HardwarePreset(Option<NonZeroU8>),
 }
 
 /// Encodes commands, giving each one the next sequence number.
@@ -54,6 +63,7 @@ impl Encoder {
         let mut payload = Vec::<u8, MAX_PAYLOAD_LEN>::new();
         let opcode = match command {
             Command::GetAmpName => [0x02, 0x11],
+            Command::GetHardwarePreset => [0x02, 0x10],
             Command::SetHardwarePreset(preset) => {
                 extend(&mut payload, &[0x00, preset.get() - 1]);
                 [0x01, 0x38]
@@ -110,6 +120,13 @@ pub fn decode(data: &[u8]) -> Option<Message> {
                 name.push(payload.next()?).ok()?;
             }
             Some(Message::AmpName(String::from_utf8(name).ok()?))
+        }
+        [0x03, 0x10 | 0x38] => {
+            let is_edited = payload.next()? != 0;
+            let index = payload.next()?;
+            let is_stored = !is_edited && index != UNSAVED_PRESET;
+            let number = NonZeroU8::new(index.wrapping_add(1));
+            Some(Message::HardwarePreset(number.filter(|_| is_stored)))
         }
         _ => None,
     }
@@ -215,6 +232,29 @@ mod tests {
     #[test]
     fn decodes_name_in_bare_chunk() {
         assert_eq!(decode(&NAME_CHUNK), spark_2());
+    }
+
+    #[test]
+    fn asks_for_the_preset() {
+        let block = Encoder::default().encode(Command::GetHardwarePreset);
+        assert_eq!(block[16..], [0xF0, 0x01, 0x00, 0x00, 0x02, 0x10, 0xF7]);
+    }
+
+    #[test]
+    fn decodes_presets() {
+        let decode = |subcommand, flag, index| {
+            decode(&[
+                0xF0, 0x01, 0x05, 0x00, 0x03, subcommand, 0x00, flag, index, 0xF7,
+            ])
+        };
+        let preset = |number| Some(Message::HardwarePreset(NonZeroU8::new(number)));
+        for subcommand in [0x10, 0x38] {
+            assert_eq!(decode(subcommand, 0, 0), preset(1));
+            assert_eq!(decode(subcommand, 0, 3), preset(4));
+            // Not a stored preset.
+            assert_eq!(decode(subcommand, 0, 0x7F), preset(0));
+            assert_eq!(decode(subcommand, 1, 0), preset(0));
+        }
     }
 
     #[test]
