@@ -1,0 +1,77 @@
+# sparkle
+
+A Bluetooth controller for Positive Grid Spark guitar amps, running on the
+Raspberry Pi Pico 2 W (RP2350 + CYW43439). `no_std` Rust on Embassy, with
+TrouBLE as the BLE host. See [TODO.md](TODO.md) for what's left.
+
+**Status:** ported from an ESP32 version in December 2026. It builds and passes
+all checks, but has not been run on hardware yet.
+
+## Rules
+
+- Don't commit or push in git.
+- Pure Rust: no C dependencies, `bindgen`, or scripts in other languages. The
+  only exception is the closed firmware in `cyw43-firmware/`, which runs on the
+  wireless chip.
+
+## Layout
+
+- `spark-protocol/`: the amp's message format. No hardware dependencies, so it
+  is tested on the host.
+- `src/main.rs`: pin assignments, the `COMMANDS` and `STATUS` channels, and
+  `cycle_presets`, a stand-in for real controls.
+- `src/radio.rs`: brings up the CYW43439 as a BLE controller.
+- `src/ble.rs`: scan, connect, exchange messages, reconnect.
+- `src/display.rs`: shows `Status` on a 480x320 ST7796 over SPI0.
+- `cyw43-firmware/`: embedded at compile time. Keep it in git (flakes only see
+  tracked files), along with its licence.
+
+## Commands
+
+Run these in the dev shell (`direnv allow`, or `nix develop`).
+
+    cargo build --release
+    cargo run --release     # flash and log through a debug probe
+    cargo usb               # flash in BOOTSEL mode, no logs
+    cargo clippy --workspace -- -D warnings
+    cargo test -p spark-protocol --target x86_64-unknown-linux-gnu
+    nix flake check         # build, clippy, rustfmt and tests
+    nix build               # result/sparkle.elf and result/sparkle.uf2
+
+The default target is `thumbv8m.main-none-eabihf`, so host tests need
+`--target`. Flakes can't see new files until they are added to git.
+
+## Dependencies
+
+The crates.io releases of `cyw43` and `trouble-host` need different versions of
+`bt-hci`, so `[patch.crates-io]` pins git revisions. Update them together,
+starting from `examples/rp-pico-2-w/Cargo.toml` in the TrouBLE repo. Don't copy
+that example's `build.rs`: it downloads firmware from a moving branch, and one
+of its URLs was a 404 when we ported.
+
+If the firmware is updated, take it from the pinned Embassy revision.
+
+`flake.nix` creates an empty `README.md` in the vendor directory because
+`trouble-host` includes one from outside its crate.
+
+## Hardware
+
+- Display: CLK 18, MOSI 19, CS 17, DC 20, RST 21, backlight 22. These were
+  chosen during the port and haven't been checked against real wiring.
+- GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
+  0 and 1 drive it.
+- Display writes block the executor, for roughly 40 ms per full redraw.
+
+## Spark protocol
+
+- BLE service `0xFFC0`; write commands to `0xFFC1`; notifications on `0xFFC2`.
+- Block: `01 FE 00 00`, direction (`53 FE` to the amp, `41 FF` from it), total
+  length, 9 zero bytes, then a chunk.
+- Chunk: `F0 01`, sequence, checksum (XOR of the packed payload), command,
+  subcommand, packed payload, `F7`.
+- Packing: each group of up to 7 bytes follows a byte holding their high bits.
+- The Spark 2 sometimes sends chunks without the block header.
+- Known messages: get name `02 11`, name reply `03 11`, set hardware preset
+  `01 38` with payload `00, preset - 1`.
+- The encoder matched the ESP32 version's output, which did work with an amp.
+  Messages split over several chunks aren't supported.

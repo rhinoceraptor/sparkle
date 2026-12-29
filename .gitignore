@@ -18,3 +18,7 @@ target/
 #.idea/
 **/*node_modules/
 package*.json
+
+# Nix and direnv
+/result*
+/.direnv/
