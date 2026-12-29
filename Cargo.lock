@@ -1361,6 +1361,7 @@ dependencies = [
  "profont",
  "spark-protocol",
  "static_cell",
+ "touch-calibration",
  "trouble-host",
 ]
 
@@ -1460,6 +1461,10 @@ checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
 ]
+
+[[package]]
+name = "touch-calibration"
+version = "0.1.0"
 
 [[package]]
 name = "tracing"

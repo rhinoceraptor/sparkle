@@ -3,21 +3,27 @@
 use defmt::unwrap;
 use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
+use embassy_rp::mode::Blocking;
 use embassy_rp::peripherals::{PIN_17, PIN_18, PIN_19, PIN_20, PIN_21, PIN_22, SPI0};
 use embassy_rp::spi::{self, Spi};
 use embassy_rp::time::Hertz;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Receiver;
 use embassy_time::Delay;
-use embedded_hal_bus::spi::ExclusiveDevice;
+use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
 use mipidsi::Builder;
 use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
+use static_cell::StaticCell;
 
 use crate::ui::{self, Status};
 
 const FREQUENCY: u32 = 62_500_000;
+
+type Bus = ExclusiveDevice<Spi<'static, Blocking>, Output<'static>, NoDelay>;
+type Interface = SpiInterface<'static, Bus, Output<'static>>;
+pub type Display = mipidsi::Display<Interface, ST7796, Output<'static>>;
 
 pub struct Pins {
     pub clk: Peri<'static, PIN_18>,
@@ -28,12 +34,8 @@ pub struct Pins {
     pub backlight: Peri<'static, PIN_22>,
 }
 
-#[embassy_executor::task]
-pub async fn run(
-    pins: Pins,
-    spi: Peri<'static, SPI0>,
-    status: Receiver<'static, CriticalSectionRawMutex, Status, 4>,
-) -> ! {
+/// Turns on the display, with nothing on it.
+pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
     let mut backlight = Output::new(pins.backlight, Level::Low);
 
     let mut config = spi::Config::default();
@@ -41,8 +43,9 @@ pub async fn run(
     let bus = unwrap!(Spi::new_blocking_txonly(spi, pins.clk, pins.mosi, config));
     let cs = Output::new(pins.cs, Level::High);
     let device = unwrap!(ExclusiveDevice::new_no_delay(bus, cs));
-    let mut buffer = [0; 512];
-    let interface = SpiInterface::new(device, Output::new(pins.dc, Level::Low), &mut buffer);
+    static BUFFER: StaticCell<[u8; 512]> = StaticCell::new();
+    let buffer = BUFFER.init([0; 512]);
+    let interface = SpiInterface::new(device, Output::new(pins.dc, Level::Low), buffer);
 
     let mut display = Builder::new(ST7796, interface)
         .reset_pin(Output::new(pins.rst, Level::High))
@@ -52,9 +55,19 @@ pub async fn run(
         .orientation(Orientation::new().rotate(Rotation::Deg90).flip_horizontal())
         .init(&mut Delay)
         .unwrap();
-    ui::draw_initial(&mut display).unwrap();
+    ui::clear(&mut display).unwrap();
     backlight.set_high();
+    // Dropping it would turn it off.
+    backlight.persist();
+    display
+}
 
+#[embassy_executor::task]
+pub async fn run(
+    mut display: Display,
+    status: Receiver<'static, CriticalSectionRawMutex, Status, 4>,
+) -> ! {
+    ui::draw_initial(&mut display).unwrap();
     loop {
         ui::draw_status(&mut display, &status.receive().await).unwrap();
     }

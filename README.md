@@ -48,11 +48,9 @@ Run `direnv allow` once, or use `nix develop`. Then:
 
 ## Calibrating the touch screen
 
-Each touch is logged with its position and raw readings, so this needs a debug
-probe. Tap near each edge of the screen, and put the raw readings in the
-constants at the top of `src/touch.rs`:
+The first time it starts, it asks you to tap a cross in each corner. If the taps
+don't make sense, it asks again. The result is kept in the Pico's flash, and
+normally survives flashing new firmware.
 
-- `LEFT` and `RIGHT` are raw y values.
-- `TOP` and `BOTTOM` are raw x values.
-
-If an axis is backwards, its two values simply end up the other way around.
+To calibrate again, hold the screen while turning the power on, until the
+first cross appears.

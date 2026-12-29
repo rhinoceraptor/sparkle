@@ -7,7 +7,7 @@ use core::num::NonZeroU8;
 use embedded_graphics::mono_font::MonoTextStyle;
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use profont::PROFONT_24_POINT;
 use spark_protocol::AmpName;
@@ -22,6 +22,7 @@ const CELL: Size = Size::new(
     (SCREEN.height - TITLE_HEIGHT) / (PRESETS.len() as u32 / COLUMNS),
 );
 const MARGIN: i32 = 6;
+const TARGET_ARM: i32 = 15;
 
 const BACKGROUND: Rgb565 = Rgb565::BLACK;
 const BUTTON: Rgb565 = Rgb565::new(6, 12, 6);
@@ -41,9 +42,30 @@ pub enum Status {
     Disconnected,
 }
 
+pub fn clear<D: DrawTarget<Color = Rgb565>>(display: &mut D) -> Result<(), D::Error> {
+    display.clear(BACKGROUND)
+}
+
+/// Draws a cross to tap, for calibrating the touch screen.
+pub fn draw_target<D: DrawTarget<Color = Rgb565>>(
+    display: &mut D,
+    target: Point,
+    message: &str,
+) -> Result<(), D::Error> {
+    clear(display)?;
+    let screen = Rectangle::new(Point::zero(), SCREEN);
+    draw_label(display, screen, BACKGROUND, message)?;
+    for arm in [Point::new(TARGET_ARM, 0), Point::new(0, TARGET_ARM)] {
+        Line::new(target - arm, target + arm)
+            .into_styled(PrimitiveStyle::with_stroke(TEXT, 3))
+            .draw(display)?;
+    }
+    Ok(())
+}
+
 /// Draws the whole screen, before anything is known.
 pub fn draw_initial<D: DrawTarget<Color = Rgb565>>(display: &mut D) -> Result<(), D::Error> {
-    display.clear(BACKGROUND)?;
+    clear(display)?;
     draw_buttons(display, None)
 }
 

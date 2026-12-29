@@ -1,5 +1,5 @@
 [workspace]
-members = ["spark-protocol"]
+members = ["spark-protocol", "touch-calibration"]
 
 [package]
 name = "sparkle"
@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 spark-protocol = { path = "spark-protocol" }
+touch-calibration = { path = "touch-calibration" }
 
 embassy-executor = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1.2"

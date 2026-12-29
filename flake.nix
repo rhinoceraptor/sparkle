@@ -85,7 +85,7 @@
         };
         test = cargoDerivation pkgs {
           pname = "sparkle-test";
-          buildPhase = "cargo test -p spark-protocol --frozen --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}";
+          buildPhase = "cargo test -p spark-protocol -p touch-calibration --frozen --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}";
           installPhase = "touch $out";
         };
       });

@@ -7,6 +7,7 @@
 mod ble;
 mod display;
 mod radio;
+mod storage;
 mod touch;
 mod ui;
 
@@ -18,6 +19,8 @@ use embassy_sync::channel::Channel;
 use panic_probe as _;
 use spark_protocol::Command;
 
+use crate::storage::Storage;
+use crate::touch::Touch;
 use crate::ui::Status;
 
 /// Commands to send to the amp. They are dropped while it isn't connected.
@@ -31,7 +34,7 @@ static STATUS: Channel<CriticalSectionRawMutex, Status, 4> = Channel::new();
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    spawner.spawn(unwrap!(display::run(
+    let mut display = display::init(
         display::Pins {
             clk: p.PIN_18,
             mosi: p.PIN_19,
@@ -41,9 +44,8 @@ async fn main(spawner: Spawner) {
             backlight: p.PIN_22,
         },
         p.SPI0,
-        STATUS.receiver(),
-    )));
-    spawner.spawn(unwrap!(touch::run(
+    );
+    let mut touch = Touch::new(
         touch::Pins {
             clk: p.PIN_10,
             mosi: p.PIN_11,
@@ -52,8 +54,21 @@ async fn main(spawner: Spawner) {
             irq: p.PIN_14,
         },
         p.SPI1,
-        COMMANDS.sender(),
-    )));
+    );
+
+    // This comes before the radio starts, as saving would disturb it.
+    let mut storage = Storage::new(p.FLASH);
+    let calibration = match storage.load() {
+        Some(calibration) if !touch.is_held().await => calibration,
+        _ => {
+            let calibration = touch::calibrate(&mut touch, &mut display).await;
+            storage.save(calibration);
+            calibration
+        }
+    };
+
+    spawner.spawn(unwrap!(display::run(display, STATUS.receiver())));
+    spawner.spawn(unwrap!(touch::run(touch, calibration, COMMANDS.sender())));
     STATUS.send(Status::Starting).await;
 
     let (controller, _control) = radio::init(
