@@ -1363,14 +1363,15 @@ dependencies = [
  "embedded-graphics",
  "embedded-hal-bus",
  "embedded-io",
+ "heapless 0.9.4",
  "mipidsi",
  "panic-probe",
  "portable-atomic",
- "profont",
  "spark-protocol",
  "static_cell",
  "touch-calibration",
  "trouble-host",
+ "ui",
 ]
 
 [[package]]
@@ -1471,6 +1472,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinybmp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df43af2cb7b369009aa14144959bb4f2720ab62034c9073242f2d3a186c2edb6"
+dependencies = [
+ "embedded-graphics",
+]
+
+[[package]]
 name = "touch-calibration"
 version = "0.1.0"
 
@@ -1557,6 +1567,18 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ui"
+version = "0.1.0"
+dependencies = [
+ "amp-list",
+ "embedded-graphics",
+ "heapless 0.9.4",
+ "profont",
+ "spark-protocol",
+ "tinybmp",
+]
 
 [[package]]
 name = "unicode-ident"

@@ -1,7 +1,6 @@
-//! Reads the display's XPT2046 resistive touch controller, and passes on
-//! taps on the buttons.
+//! Reads the display's XPT2046 resistive touch controller, and passes on touches.
 
-use defmt::{debug, info, unwrap, warn};
+use defmt::{debug, info, unwrap};
 use embassy_rp::gpio::{self, Input, Level, Output, Pull};
 use embassy_rp::mode::{Async, Blocking};
 use embassy_rp::peripherals::{PIN_10, PIN_11, PIN_12, PIN_13, PIN_14, SPI1};
@@ -10,14 +9,11 @@ use embassy_rp::time::Hertz;
 use embassy_rp::{Peri, bind_interrupts};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Sender;
-use embassy_sync::signal::Signal;
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_graphics::prelude::Point;
-use spark_protocol::Command;
 use touch_calibration::{Calibration, Raw, targets};
 
 use crate::display::Display;
-use crate::ui::{self, Button};
 
 bind_interrupts!(struct Irqs {
     IO_IRQ_BANK0 => gpio::InterruptHandler<PIN_14>;
@@ -28,6 +24,12 @@ const FREQUENCY: u32 = 2_000_000;
 const DEBOUNCE: Duration = Duration::from_millis(20);
 /// How long the screen has to be held at startup to calibrate it again.
 const HOLD: Duration = Duration::from_secs(1);
+/// How long a touch is a short one.
+const LONG_PRESS: Duration = Duration::from_millis(500);
+/// How often to check where the finger is while it's down.
+const MOVE_INTERVAL: Duration = Duration::from_millis(30);
+/// Smaller movements, in pixels, are taken for noise.
+const MIN_MOVE: i32 = 2;
 const SAMPLES: usize = 5;
 
 /// Control bytes: 12-bit differential readings, with the touch interrupt left
@@ -49,26 +51,48 @@ pub struct Pins {
 pub async fn run(
     mut touch: Touch,
     calibration: Calibration,
-    commands: Sender<'static, CriticalSectionRawMutex, Command, 4>,
-    selection: &'static Signal<CriticalSectionRawMutex, usize>,
+    touches: Sender<'static, CriticalSectionRawMutex, ui::Touch, 4>,
 ) -> ! {
+    // It may still be touched from startup.
+    touch.released().await;
     loop {
-        // Each touch counts once, however long it is.
-        touch.released().await;
         let raw = touch.tap().await;
-        let (x, y) = calibration.to_screen(raw, SCREEN);
-        debug!("Touched {}, {} (raw {})", x, y, raw);
-        match ui::button_at(Point::new(x, y)) {
-            Some(Button::Amp(slot)) => selection.signal(slot),
-            Some(Button::Preset(preset)) => {
-                let command = Command::SetHardwarePreset(preset);
-                if commands.try_send(command).is_err() {
-                    warn!("Too many commands are waiting, ignoring this one");
-                }
+        let mut last = to_screen(&calibration, raw);
+        debug!("Touched {}, {} (raw {})", last.x, last.y, raw);
+        touches.send(ui::Touch::Press(last)).await;
+
+        let hold_at = Instant::now() + LONG_PRESS;
+        let mut is_held = false;
+        // This is one reading behind, as the last one before letting go is often
+        // wrong.
+        let mut next = None;
+        while with_timeout(MOVE_INTERVAL, touch.released()).await.is_err() {
+            if !is_held && Instant::now() >= hold_at {
+                is_held = true;
+                touches.send(ui::Touch::Hold).await;
             }
-            None => {}
+            let Some(raw) = touch.position() else {
+                continue;
+            };
+            if let Some(point) = next.replace(to_screen(&calibration, raw))
+                && is_move(last, point)
+            {
+                last = point;
+                touches.send(ui::Touch::Move(point)).await;
+            }
         }
+        touches.send(ui::Touch::Release).await;
     }
+}
+
+fn to_screen(calibration: &Calibration, raw: Raw) -> Point {
+    let (x, y) = calibration.to_screen(raw, SCREEN);
+    Point::new(x, y)
+}
+
+fn is_move(from: Point, to: Point) -> bool {
+    let distance = (to - from).abs();
+    distance.x.max(distance.y) >= MIN_MOVE
 }
 
 /// Asks for taps on each corner of the screen until they make sense.
@@ -123,16 +147,21 @@ impl Touch {
         loop {
             self.irq.wait_for_low().await;
             Timer::after(DEBOUNCE).await;
-            if self.irq.is_high() {
-                continue;
-            }
-            let x = self.read(READ_X);
-            let y = self.read(READ_Y);
-            // Readings are meaningless if it was let go in the meantime.
-            if self.irq.is_low() {
-                return (x, y);
+            if let Some(raw) = self.position() {
+                return raw;
             }
         }
+    }
+
+    /// The raw position of a touch, if there is one.
+    fn position(&mut self) -> Option<Raw> {
+        if self.irq.is_high() {
+            return None;
+        }
+        let x = self.read(READ_X);
+        let y = self.read(READ_Y);
+        // Readings are meaningless if it was let go in the meantime.
+        self.irq.is_low().then_some((x, y))
     }
 
     /// Waits until the screen has stayed untouched for a while.

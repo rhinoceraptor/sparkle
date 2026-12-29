@@ -1,20 +1,26 @@
 //! Finds Spark amps, connects to the selected one, and exchanges messages with
 //! it.
 
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
+use core::future::pending;
+use core::num::NonZeroU8;
 
 use amp_list::{AmpList, Report};
-use defmt::{info, warn};
-use embassy_futures::select::{Either, Either3, select, select3};
+use defmt::{Debug2Format, info, unwrap, warn};
+use embassy_futures::select::{Either, Either3, Either4, select, select3, select4};
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
-use embassy_sync::channel::{Receiver, Sender};
+use embassy_sync::channel::Sender;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
-use spark_protocol::{Command, Encoder, Message};
+use heapless::Vec;
+use spark_protocol::{
+    Block, Command, Decoder, Encoder, MAX_TONE_LEN, Message, UPLOAD, Upload, models,
+};
 use trouble_host::prelude::*;
+use ui::Status;
 
+use crate::commands::Commands;
 use crate::radio::BleController;
-use crate::ui::Status;
 
 const SERVICE: u16 = 0xFFC0;
 const WRITE_CHARACTERISTIC: u16 = 0xFFC1;
@@ -27,17 +33,29 @@ const SERVICES_MAX: usize = 1;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
+/// A tone takes the longest, at almost a second.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long to wait after turning a dial, before checking what the amp made of
+/// it. It doesn't reply to that, and reading a tone holds up other commands.
+const SETTLE_TIME: Duration = Duration::from_secs(1);
 const EXPIRE_INTERVAL: Duration = Duration::from_secs(1);
 
 type BleError = BleHostError<<BleController as embedded_io::ErrorType>::Error>;
 type BleStack<'a> = Stack<'a, BleController, DefaultPacketPool>;
-type CommandReceiver = Receiver<'static, CriticalSectionRawMutex, Command, 4>;
 type Selection = Signal<CriticalSectionRawMutex, usize>;
 type StatusSender = Sender<'static, CriticalSectionRawMutex, Status, 4>;
 
+/// What the user interface asks of the amp.
+#[derive(Clone, Copy)]
+pub struct Requests {
+    pub commands: &'static Commands,
+    /// The preset to store the settings in use as.
+    pub save: &'static Signal<CriticalSectionRawMutex, NonZeroU8>,
+}
+
 pub async fn run(
     controller: BleController,
-    commands: CommandReceiver,
+    requests: Requests,
     selection: &Selection,
     status: StatusSender,
 ) -> ! {
@@ -56,7 +74,7 @@ pub async fn run(
     let app = async {
         loop {
             if let Err(error) =
-                session(&stack, &mut central, &finder, commands, selection, status).await
+                session(&stack, &mut central, &finder, requests, selection, status).await
             {
                 warn!("Session ended: {:?}", error);
                 Timer::after(RETRY_DELAY).await;
@@ -75,7 +93,7 @@ async fn session(
     stack: &BleStack<'_>,
     central: &mut Central<'_, BleController, DefaultPacketPool>,
     finder: &AmpFinder,
-    commands: CommandReceiver,
+    requests: Requests,
     selection: &Selection,
     status: StatusSender,
 ) -> Result<(), BleError> {
@@ -124,19 +142,41 @@ async fn session(
         let client =
             GattClient::<_, DefaultPacketPool, SERVICES_MAX>::new(stack, &connection).await?;
         // The client's task has to run for any of its other methods to finish.
-        match select(client.task(), talk(&client, commands, status)).await {
+        match select(client.task(), talk(&client, &connection, requests, status)).await {
             Either::First(result) | Either::Second(result) => result,
         }
     };
-    match select(talk, finder.wait_for_change(selection)).await {
-        Either::First(result) => result,
-        Either::Second(()) => Ok(()),
+    let events = handle_events(stack, &connection);
+    // Events come first, so that the reason for a disconnection is logged before
+    // the client's error ends the session.
+    match select3(events, talk, finder.wait_for_change(selection)).await {
+        Either3::First(never) => never,
+        Either3::Second(result) => result,
+        Either3::Third(()) => Ok(()),
+    }
+}
+
+/// Answers the amp's requests to change the connection parameters, and logs why
+/// the connection was lost. The GATT client notices the loss by itself.
+async fn handle_events(stack: &BleStack<'_>, connection: &Connection<'_, DefaultPacketPool>) -> ! {
+    loop {
+        match connection.next().await {
+            ConnectionEvent::RequestConnectionParams(request) => {
+                info!("The amp asked for {:?}", request.params());
+                if let Err(error) = request.accept(None, stack).await {
+                    warn!("Couldn't change the connection parameters: {:?}", error);
+                }
+            }
+            ConnectionEvent::Disconnected { reason } => info!("Disconnected: {:?}", reason),
+            event => info!("Connection event: {:?}", event),
+        }
     }
 }
 
 async fn talk(
     client: &GattClient<'_, BleController, DefaultPacketPool, SERVICES_MAX>,
-    commands: CommandReceiver,
+    connection: &Connection<'_, DefaultPacketPool>,
+    requests: Requests,
     status: StatusSender,
 ) -> Result<(), BleError> {
     let services = client.services_by_uuid(&Uuid::new_short(SERVICE)).await?;
@@ -148,48 +188,136 @@ async fn talk(
         .characteristic_by_uuid(service, &Uuid::new_short(WRITE_CHARACTERISTIC))
         .await?;
     info!(
-        "Characteristic properties: write {=u8:02X}, notify {=u8:02X}",
+        "Characteristic properties: write {=u8:02X}, notify {=u8:02X}, MTU {}",
         write.props.to_raw(),
-        notify.props.to_raw()
+        notify.props.to_raw(),
+        connection.att_mtu()
     );
     let mut notifications = client.subscribe(&notify, false).await?;
 
     info!("Ready");
     status.send(Status::Connected).await;
 
+    let exchange = Exchange::default();
+    // Another preset was selected on the amp, so there's a new tone.
+    let tone_changed = Signal::<NoopRawMutex, ()>::new();
+
     let receive = async {
+        let mut decoder = Decoder::default();
         loop {
             let data = notifications.next().await;
-            match spark_protocol::decode(data.as_ref()) {
-                Some(Message::AmpName(name)) => {
-                    info!("The amp is called {}", name.as_str());
-                    status.send(Status::AmpName(name)).await;
+            for &byte in data.as_ref() {
+                match decoder.push(byte) {
+                    Some(Ok(message)) => {
+                        let is_tone = matches!(message, Message::Tone(_));
+                        if is_tone {
+                            exchange.keep_tone(decoder.tone());
+                        }
+                        let answered = exchange.receive(&message);
+                        let is_changed = matches!(
+                            message,
+                            Message::HardwarePreset(_) | Message::ModelReplaced { .. }
+                        );
+                        if answered.is_none() && is_changed {
+                            tone_changed.signal(());
+                        }
+                        log(&message);
+                        // This would move a dial back that was turned in the
+                        // meantime. We'll ask again after that command.
+                        let is_outdated = is_tone && !requests.commands.is_empty();
+                        let is_stored =
+                            matches!(answered, Some(Request::Command(Command::GetStoredTone(_))));
+                        if !is_outdated && !is_stored {
+                            status.send(Status::Received(message)).await;
+                        }
+                    }
+                    Some(Err(chunk)) => info!("Unknown message: {=[u8]:02X}", chunk),
+                    None => {}
                 }
-                Some(Message::HardwarePreset(preset)) => {
-                    info!("The amp is on preset {}", preset);
-                    status.send(Status::Preset(preset)).await;
-                }
-                None => info!("Unknown message: {=[u8]:02X}", data.as_ref()),
             }
         }
     };
     let send = async {
-        let mut encoder = Encoder::default();
-        for command in [Command::GetAmpName, Command::GetHardwarePreset] {
-            let block = encoder.encode(command);
-            write_block(client, &write, &block).await?;
+        let mut writer = Writer {
+            client,
+            connection,
+            write: &write,
+            encoder: Encoder::default(),
+            exchange: &exchange,
+        };
+        for command in [
+            Command::GetAmpName,
+            Command::GetFirmware,
+            Command::GetHardwarePreset,
+        ] {
+            writer.send(&command).await?;
         }
+        tone_changed.signal(());
 
         // These were queued before we were connected.
-        commands.clear();
+        requests.commands.clear();
+        requests.save.reset();
+        // When to check the dials, if any were turned.
+        let mut check_at = None;
         loop {
-            let command = commands.receive().await;
-            let block = encoder.encode(command);
-            write_block(client, &write, &block).await?;
-            if let Command::SetHardwarePreset(preset) = command {
-                info!("Switched to preset {}", preset);
-                status.send(Status::Preset(Some(preset))).await;
+            let settled = async {
+                match check_at {
+                    Some(time) => Timer::at(time).await,
+                    None => pending().await,
+                }
+            };
+            // Commands come first, as they are to be saved too.
+            let next = select4(
+                requests.commands.receive(),
+                requests.save.wait(),
+                tone_changed.wait(),
+                settled,
+            );
+            let command = match next.await {
+                Either4::First(command) => command,
+                Either4::Second(preset) => {
+                    let is_saved = writer.save(preset).await?;
+                    info!("Saving as preset {}: {}", preset, is_saved);
+                    status.send(Status::Saved(is_saved)).await;
+                    tone_changed.signal(());
+                    continue;
+                }
+                Either4::Third(()) | Either4::Fourth(()) => Command::GetTone,
+            };
+            match command {
+                Command::TurnDial { .. } => check_at = Some(Instant::now() + SETTLE_TIME),
+                Command::GetTone => check_at = None,
+                _ => {}
             }
+            let is_done = writer.send(&command).await?;
+            if !is_done {
+                // Find out what the amp is doing instead. This also asks for
+                // the tone again if that's what failed.
+                writer.send(&Command::GetHardwarePreset).await?;
+                tone_changed.signal(());
+                continue;
+            }
+            status.send(Status::Done(command.clone())).await;
+
+            // Like the app, turn on whatever was just selected.
+            let selected = match command {
+                Command::SetHardwarePreset(_) => {
+                    tone_changed.signal(());
+                    continue;
+                }
+                Command::ReplaceModel { to, .. } => to,
+                Command::SetReverbType(_) => unwrap!(models::REVERB.try_into().ok()),
+                _ => continue,
+            };
+            let switch = Command::SwitchEffect {
+                model: selected,
+                is_on: true,
+            };
+            if writer.send(&switch).await? {
+                status.send(Status::Done(switch)).await;
+            }
+            // Makes sure that we show what the amp made of it.
+            tone_changed.signal(());
         }
     };
     match select(receive, send).await {
@@ -198,19 +326,163 @@ async fn talk(
     }
 }
 
-/// Writes a command, without asking for a response if the amp allows that. The
-/// projects that support the Spark 40 all do it that way.
-async fn write_block(
-    client: &GattClient<'_, BleController, DefaultPacketPool, SERVICES_MAX>,
-    write: &Characteristic<[u8]>,
-    block: &[u8],
-) -> Result<(), BleError> {
-    if write.props.any(&[CharacteristicProp::WriteWithoutResponse]) {
-        client
-            .write_characteristic_without_response(write, block)
-            .await
-    } else {
-        client.write_characteristic(write, block).await
+fn log(message: &Message) {
+    match message {
+        Message::Tone(tone) => {
+            info!("The amp's tone is {}", tone.name.as_str());
+            for effect in &tone.effects {
+                info!("  {}: {}", effect.model.as_str(), effect.is_on);
+            }
+        }
+        Message::Done { .. } => {}
+        _ => info!("The amp says {}", Debug2Format(message)),
+    }
+}
+
+/// Matches the amp's replies to our commands. There's only one at a time.
+#[derive(Default)]
+struct Exchange {
+    request: RefCell<Option<Request>>,
+    replied: Signal<NoopRawMutex, ()>,
+    /// The last tone, the way that the amp sent it.
+    tone: RefCell<Vec<u8, MAX_TONE_LEN>>,
+    firmware: Cell<Option<u32>>,
+}
+
+/// Something that the amp replies to.
+#[derive(Debug)]
+enum Request {
+    Command(Command),
+    /// A part of a tone that we're storing.
+    Part,
+}
+
+impl Request {
+    fn is_answered_by(&self, message: &Message) -> bool {
+        match self {
+            Self::Command(command) => command.is_answered_by(message),
+            Self::Part => *message == Message::Done { subcommand: UPLOAD },
+        }
+    }
+}
+
+impl Exchange {
+    /// Returns the request that a message is the reply to, if we're waiting for
+    /// it.
+    fn receive(&self, message: &Message) -> Option<Request> {
+        if let Message::Firmware(firmware) = message {
+            self.firmware.set(Some(*firmware));
+        }
+        let answered = self
+            .request
+            .borrow_mut()
+            .take_if(|request| request.is_answered_by(message));
+        if answered.is_some() {
+            self.replied.signal(());
+        }
+        answered
+    }
+
+    fn keep_tone(&self, tone: &[u8]) {
+        let mut kept = self.tone.borrow_mut();
+        kept.clear();
+        // It came from a buffer of the same size.
+        unwrap!(kept.extend_from_slice(tone).ok());
+    }
+}
+
+struct Writer<'a> {
+    client: &'a GattClient<'a, BleController, DefaultPacketPool, SERVICES_MAX>,
+    connection: &'a Connection<'a, DefaultPacketPool>,
+    write: &'a Characteristic<[u8]>,
+    encoder: Encoder,
+    exchange: &'a Exchange,
+}
+
+impl Writer<'_> {
+    /// Sends a command, and waits for the reply if there should be one. Returns
+    /// whether it came.
+    async fn send(&mut self, command: &Command) -> Result<bool, BleError> {
+        let block = self.encoder.encode(command);
+        let request = command
+            .has_reply()
+            .then(|| Request::Command(command.clone()));
+        self.send_block(&block, request).await
+    }
+
+    /// Stores the settings in use as a preset, and switches to it. Returns
+    /// whether that worked.
+    async fn save(&mut self, preset: NonZeroU8) -> Result<bool, BleError> {
+        // There's more in a tone than we keep track of.
+        if !self.send(&Command::GetTone).await? {
+            return Ok(false);
+        }
+        let upload = self
+            .exchange
+            .firmware
+            .get()
+            .and_then(|firmware| Upload::new(&self.exchange.tone.borrow(), preset, firmware));
+        let Some(upload) = upload else {
+            warn!("Can't store this tone");
+            return Ok(false);
+        };
+        let mut index = 0;
+        while let Some(block) = self.encoder.encode_part(&upload, index) {
+            if !self.send_block(&block, Some(Request::Part)).await? {
+                return Ok(false);
+            }
+            index += 1;
+        }
+
+        // Selecting the preset replaces the settings in use, so first make sure
+        // that they aren't lost.
+        if !self.send(&Command::GetStoredTone(preset)).await? {
+            return Ok(false);
+        }
+        if !upload.is_same(&self.exchange.tone.borrow()) {
+            warn!("The amp didn't store the tone");
+            return Ok(false);
+        }
+        self.send(&Command::SetHardwarePreset(preset)).await
+    }
+
+    async fn send_block(
+        &mut self,
+        block: &Block,
+        request: Option<Request>,
+    ) -> Result<bool, BleError> {
+        let has_reply = request.is_some();
+        self.exchange.replied.reset();
+        *self.exchange.request.borrow_mut() = request;
+
+        // The header of a write takes up three bytes.
+        let max_len = usize::from(self.connection.att_mtu()) - 3;
+        for part in block.chunks(max_len) {
+            self.write(part).await?;
+        }
+
+        if !has_reply {
+            return Ok(true);
+        }
+        let reply = with_timeout(REPLY_TIMEOUT, self.exchange.replied.wait()).await;
+        if reply.is_err() {
+            let request = self.exchange.request.take();
+            warn!("No reply to {}", Debug2Format(&request));
+        }
+        Ok(reply.is_ok())
+    }
+
+    /// Writes without asking for a response if the amp allows that. The
+    /// projects that support the Spark 40 all do it that way.
+    async fn write(&self, data: &[u8]) -> Result<(), BleError> {
+        let has_no_response = [CharacteristicProp::WriteWithoutResponse];
+        if self.write.props.any(&has_no_response) {
+            self.client
+                .write_characteristic_without_response(self.write, data)
+                .await
+        } else {
+            self.client.write_characteristic(self.write, data).await
+        }
     }
 }
 

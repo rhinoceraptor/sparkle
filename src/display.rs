@@ -1,6 +1,9 @@
-//! Drives the 480x320 ST7796S display.
+//! Drives the 480x320 ST7796S display, and runs the user interface on it.
 
-use defmt::unwrap;
+use core::num::NonZeroU8;
+
+use defmt::{unwrap, warn};
+use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::mode::Blocking;
@@ -9,6 +12,7 @@ use embassy_rp::spi::{self, Spi};
 use embassy_rp::time::Hertz;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Receiver;
+use embassy_sync::signal::Signal;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
 use mipidsi::Builder;
@@ -16,8 +20,9 @@ use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
 use static_cell::StaticCell;
+use ui::{Action, Status, Touch, Ui};
 
-use crate::ui::{self, Status};
+use crate::commands::Commands;
 
 const FREQUENCY: u32 = 62_500_000;
 
@@ -52,7 +57,11 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
         // The size before rotation.
         .display_size(ui::SCREEN.height as u16, ui::SCREEN.width as u16)
         .color_order(ColorOrder::Bgr)
-        .orientation(Orientation::new().rotate(Rotation::Deg90).flip_horizontal())
+        .orientation(
+            Orientation::new()
+                .rotate(Rotation::Deg270)
+                .flip_horizontal(),
+        )
         .init(&mut Delay)
         .unwrap();
     ui::clear(&mut display).unwrap();
@@ -66,9 +75,29 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
 pub async fn run(
     mut display: Display,
     status: Receiver<'static, CriticalSectionRawMutex, Status, 4>,
+    touches: Receiver<'static, CriticalSectionRawMutex, Touch, 4>,
+    commands: &'static Commands,
+    save: &'static Signal<CriticalSectionRawMutex, NonZeroU8>,
+    selection: &'static Signal<CriticalSectionRawMutex, usize>,
 ) -> ! {
-    ui::draw_initial(&mut display).unwrap();
+    let mut ui = Ui::new(&mut display).unwrap();
     loop {
-        ui::draw_status(&mut display, &status.receive().await).unwrap();
+        let touch = match select(status.receive(), touches.receive()).await {
+            Either::First(status) => {
+                ui.show(&mut display, status).unwrap();
+                continue;
+            }
+            Either::Second(touch) => touch,
+        };
+        match ui.touch(&mut display, touch).unwrap() {
+            Some(Action::SelectAmp(slot)) => selection.signal(slot),
+            Some(Action::Send(command)) => {
+                if commands.push(command).is_err() {
+                    warn!("Too many commands are waiting, ignoring this one");
+                }
+            }
+            Some(Action::Save(preset)) => save.signal(preset),
+            None => {}
+        }
     }
 }

@@ -15,6 +15,7 @@ bench = false
 amp-list = { path = "crates/amp-list" }
 spark-protocol = { path = "crates/spark-protocol" }
 touch-calibration = { path = "crates/touch-calibration" }
+ui = { path = "crates/ui" }
 
 embassy-executor = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1.2"
@@ -30,7 +31,8 @@ trouble-host = { version = "0.8", default-features = false, features = [
     "default-packet-pool",
     "defmt",
     "gatt",
-    "gatt-client-notification-queue-size-4",
+    # A tone takes about 30. If there's no room, the oldest ones are lost.
+    "gatt-client-notification-queue-size-64",
     "peripheral", # for AdStructure, which parses advertisements
     "scan",
 ] }
@@ -39,12 +41,12 @@ embedded-graphics = "0.8.2"
 embedded-hal-bus = "0.3"
 embedded-io = "0.7"
 mipidsi = "0.10"
-profont = "0.7"
 
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 defmt = "1.0"
 defmt-rtt = "1.0"
+heapless = "0.9"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 portable-atomic = { version = "1.5", features = ["critical-section"] }
 static_cell = "2.1"

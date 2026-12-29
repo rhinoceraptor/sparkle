@@ -49,7 +49,8 @@ impl<A> Default for AmpList<A> {
 }
 
 impl<A: Copy + PartialEq> AmpList<A> {
-    /// Handles an advertisement. Returns whether the names changed.
+    /// Handles an advertisement. The first amp that's listed is selected, until
+    /// another one is. Returns whether the names changed.
     pub fn report(&mut self, address: A, report: Report, now: u64) -> bool {
         let known = self
             .slots
@@ -78,6 +79,7 @@ impl<A: Copy + PartialEq> AmpList<A> {
             name: shorten(report.name.unwrap_or(DEFAULT_NAME)),
             last_seen: now,
         });
+        self.selected.get_or_insert(address);
         true
     }
 
@@ -183,6 +185,7 @@ mod tests {
         let mut list = AmpList::default();
         assert!(!list.report(1, named("Headphones"), 0));
         assert_eq!(names(&list), [None, None, None, None]);
+        assert_eq!(list.selected(), None);
     }
 
     #[test]
@@ -226,7 +229,9 @@ mod tests {
         let mut list = AmpList::default();
         list.report(1, AMP, 0);
         list.report(2, AMP, 0);
-        assert_eq!(list.selected(), None);
+        // The first one is selected by default.
+        assert_eq!((list.selected(), list.selected_slot()), (Some(1), Some(0)));
+        assert!(!list.select(0));
         assert!(!list.select(3));
         assert!(!list.select(SLOTS));
         assert!(list.select(1));

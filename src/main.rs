@@ -5,11 +5,13 @@
 #![no_main]
 
 mod ble;
+mod commands;
 mod display;
 mod radio;
 mod storage;
 mod touch;
-mod ui;
+
+use core::num::NonZeroU8;
 
 use defmt::unwrap;
 use defmt_rtt as _;
@@ -18,17 +20,20 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use panic_probe as _;
-use spark_protocol::Command;
+use ui::Status;
 
+use crate::commands::Commands;
 use crate::storage::Storage;
 use crate::touch::Touch;
-use crate::ui::Status;
 
 /// Commands to send to the amp. They are dropped while it isn't connected.
-static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
+static COMMANDS: Commands = Commands::new();
+/// The preset to store the settings in use as.
+static SAVE: Signal<CriticalSectionRawMutex, NonZeroU8> = Signal::new();
 /// The slot of the amp that was tapped last.
 static SELECTION: Signal<CriticalSectionRawMutex, usize> = Signal::new();
 static STATUS: Channel<CriticalSectionRawMutex, Status, 4> = Channel::new();
+static TOUCHES: Channel<CriticalSectionRawMutex, ui::Touch, 4> = Channel::new();
 
 #[embassy_executor::main(
     executor = "embassy_rp::executor::Executor",
@@ -70,13 +75,15 @@ async fn main(spawner: Spawner) {
         }
     };
 
-    spawner.spawn(unwrap!(display::run(display, STATUS.receiver())));
-    spawner.spawn(unwrap!(touch::run(
-        touch,
-        calibration,
-        COMMANDS.sender(),
+    spawner.spawn(unwrap!(display::run(
+        display,
+        STATUS.receiver(),
+        TOUCHES.receiver(),
+        &COMMANDS,
+        &SAVE,
         &SELECTION
     )));
+    spawner.spawn(unwrap!(touch::run(touch, calibration, TOUCHES.sender())));
     STATUS.send(Status::Starting).await;
 
     let (controller, _control) = radio::init(
@@ -93,5 +100,9 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
-    ble::run(controller, COMMANDS.receiver(), &SELECTION, STATUS.sender()).await
+    let requests = ble::Requests {
+        commands: &COMMANDS,
+        save: &SAVE,
+    };
+    ble::run(controller, requests, &SELECTION, STATUS.sender()).await
 }

@@ -3,11 +3,20 @@
 A Bluetooth controller for Positive Grid Spark guitar amps, on the Raspberry Pi
 Pico 2 W, with a touch screen:
 
-- The bar along the top lists the amps nearby, up to four. Tap one to connect to
-  it, or to switch to it from another. Amps that disappear are removed. If the
-  selected amp comes back, it reconnects to it.
+- The bar along the top lists the amps nearby, up to four. It connects to the
+  first one it finds. Tap another to switch to it. Amps that disappear are
+  removed. If the selected amp comes back, it reconnects to it.
 - The buttons on the left switch between the amp's four presets, and show which
   one it's on.
+- The rest shows the preset's name, the amp model, and the effects along the
+  bottom. Press one briefly to turn it on or off, or for longer to choose
+  another.
+- "Dials", below that list, has the dials of what's in use. Drag a slider, or use
+  the buttons on either end for small steps. The noise gate has no list, so
+  holding it opens its dials.
+- None of that changes the preset stored on the amp. "Save", at the top right, is
+  highlighted once something has changed. Press it twice to replace the stored
+  preset. "Reset" goes back to it.
 
 It works with a Spark 2. The Spark 40 doesn't work yet.
 
@@ -59,3 +68,19 @@ normally survives flashing new firmware.
 
 To calibrate again, hold the screen while turning the power on, until the
 first cross appears.
+
+## Drawing symbols
+
+Every amp model, effect and type of reverb has a picture in `crates/ui/symbols/`,
+named after what the app calls it. They're placeholders, so draw over them:
+
+- Effects are 48x48 pixels, and amps 160x112.
+- Black is transparent, and shows whether it's on. For a black that isn't, use a
+  very dark gray, such as `#101010`.
+- Save as an uncompressed BMP. The files have a palette of up to 256 colors, so
+  change the image's mode to RGB first to use others. That makes the files about
+  three times as large, and flashing slower.
+- `other.bmp` is for models that sparkle doesn't know.
+
+`cargo test -p ui --target x86_64-unknown-linux-gnu` checks the files. Build and
+flash again to see them.
