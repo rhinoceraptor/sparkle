@@ -1,87 +1,77 @@
+[workspace]
+members = ["crates/*"]
+
 [package]
-edition = "2021"
-name    = "sparkle"
+name = "sparkle"
 version = "0.1.0"
+edition = "2024"
 
 [[bin]]
 name = "sparkle"
-path = "./src/main.rs"
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-panic = "abort"
-
-[profile.dev]
-opt-level = 3
-debug = true
-debug-assertions = true
-overflow-checks = true
-lto = true
-codegen-units = 1
-panic = "abort"
+test = false
+bench = false
 
 [dependencies]
+amp-list = { path = "crates/amp-list" }
+spark-protocol = { path = "crates/spark-protocol" }
+touch-calibration = { path = "crates/touch-calibration" }
+ui = { path = "crates/ui" }
 
-bt-hci = { version = "0.3.1", features = ["defmt"] }
-defmt = "1.0.1"
-embassy-embedded-hal = { default-features = false, git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-executor = { features = ["defmt"], git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-time = { features = ["generic-queue-64"], git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
+embassy-executor = { version = "0.10", features = ["defmt"] }
+embassy-futures = "0.1.2"
+embassy-rp = { version = "0.10", features = ["rp235xa", "executor-thread", "time-driver", "critical-section-impl", "binary-info", "unstable-pac", "defmt"] }
+embassy-sync = { version = "0.9", features = ["defmt"] }
+embassy-time = { version = "0.5.2", features = ["defmt", "defmt-timestamp-uptime"] }
 
-embedded-graphics = { version = "0.8.1", features = ["defmt"] }
-embedded-hal-bus = { version = "0.3.0", features = ["async"] }
-embedded-hal = { version = "1.0.0" }
-esp-alloc = { version = "0.7.0" }
-esp-backtrace = { version = "0.15.1", features = ["esp32", "defmt", "panic-handler"] }
-esp-println = { version = "^0.13.0", features = ["esp32", "defmt-espflash"] }
-esp-hal = { version = "1.0.0-beta.0", features = ["esp32", "defmt", "unstable", "__esp_hal_embassy"] }
-esp-hal-embassy = { version = "0.7", features = ["esp32"] }
-esp-wifi = { version = "0.13.0", features = ["esp32", "ble"] }
-static_cell = { version = "2.1.0" }
-trouble-host = { version = "0.1.0", git = "https://github.com/embassy-rs/trouble", rev = "7d72e8d", features = [
-#    peripheral = []
-#    controller-host-flow-control = []
-#    connection-metrics = []
-#    channel-metrics = []
-#    dev-disable-csprng-seed-requirement = []
-#    default-packet-pool = []
-#    l2cap-sdu-reassembly-optimization = []
-    "default-packet-pool-mtu-255",
-    # "connection-metrics",
-    # "channel-metrics",
-    # "controller-host-flow-control",
-    # "defmt",
-    # "gatt",
+cyw43 = { version = "0.7", features = ["bluetooth", "defmt", "firmware-logs"] }
+cyw43-pio = { version = "0.10", features = ["defmt"] }
+bt-hci = "0.11"
+trouble-host = { version = "0.8", default-features = false, features = [
+    "central",
+    "default-packet-pool",
+    "defmt",
+    "gatt",
+    # A tone takes about 30. If there's no room, the oldest ones are lost.
+    "gatt-client-notification-queue-size-64",
+    "peripheral", # for AdStructure, which parses advertisements
     "scan",
-    # "derive",
-]}
-zerocopy = { version = "0.8.25", features = ["derive", "zerocopy-derive"] }
-defmt-rtt = "1.0.0"
-arrayvec = { version = "0.7.6", default-features = false }
-mipidsi = "0.9.0"
-profont = "0.7.0"
+] }
 
+embedded-graphics = "0.8.2"
+embedded-hal-bus = "0.3"
+embedded-io = "0.7"
+mipidsi = "0.10"
+
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+defmt = "1.0"
+defmt-rtt = "1.0"
+heapless = "0.9"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
+portable-atomic = { version = "1.5", features = ["critical-section"] }
+static_cell = "2.1"
+
+# The crates.io releases of trouble-host and cyw43 depend on different versions
+# of bt-hci, so they can't be used together. These are the revisions that
+# trouble's own rp-pico-2-w example uses. Update them together.
 [patch.crates-io]
-esp-wifi = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
-esp-backtrace = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
-esp-hal = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
-esp-hal-embassy = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
-esp-alloc = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
-esp-println = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7b7844a85516d0a5c00df6b0e5f5a251abf323bb" }
+trouble-host = { git = "https://github.com/embassy-rs/trouble", rev = "a146dcfcf4bc89d8e61f1720cebb9ff77ec016f3" }
+bt-hci = { git = "https://github.com/embassy-rs/bt-hci", rev = "6ee17d4d2daed9231a66062ac7107a8a6c508c64" }
+bt-hci-transport = { git = "https://github.com/embassy-rs/bt-hci", rev = "6ee17d4d2daed9231a66062ac7107a8a6c508c64" }
+cyw43 = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+cyw43-pio = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-rp = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
+embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "88d43b66b800d6d5e7483214b35f866c0870f41a" }
 
-embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-futures = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-time-driver = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
-embassy-time-queue-utils = { git = "https://github.com/embassy-rs/embassy", rev = "e8b1ea14c7fb151aa5e296ca8f9724f175bdeaef" }
+[profile.dev]
+opt-level = "s"
 
-[profile.dev.package.esp-wifi]
-opt-level = 3
-
+[profile.release]
+debug = 2
+lto = "fat"
+codegen-units = 1
+opt-level = "s"

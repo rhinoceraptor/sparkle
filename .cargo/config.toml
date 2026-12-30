@@ -1,18 +1,12 @@
-[target.xtensa-esp32-none-elf]
-runner = "espflash flash --monitor"
-
-[env]
-ESP_LOG="INFO"
+[target."thumbv8m.main-none-eabihf"]
+runner = "probe-rs run --chip RP235x --protocol swd"
 
 [build]
-rustflags = [
-  "-C", "link-arg=-Wl,-Tlinkall.x",
-  "-C", "link-arg=-nostartfiles",
-  "-C", "link-arg=-Tdefmt.x",
+target = "thumbv8m.main-none-eabihf"
 
-]
+[env]
+DEFMT_LOG = "info"
 
-target = "xtensa-esp32-none-elf"
-
-[unstable]
-build-std = ["core", "alloc"]
+[alias]
+# Flash over USB, with the board in BOOTSEL mode, instead of through a debug probe.
+usb = ["run", "--release", "--config", "target.'thumbv8m.main-none-eabihf'.runner='picotool load -u -v -x -t elf'"]

@@ -1,72 +1,100 @@
+//! A Bluetooth controller for Positive Grid Spark amps, on the Raspberry Pi
+//! Pico 2 W.
+
 #![no_std]
 #![no_main]
-#![allow(unused_imports)]
-#![allow(unused_variables)]
-#![allow(dead_code)]
-
-use esp_println as _;
-use embassy_time::{Duration, Timer};
-use embassy_executor::Spawner;
-use embassy_sync::mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
-use esp_alloc as _;
-use esp_backtrace as _;
-use esp_hal::clock::CpuClock;
-use defmt;
 
 mod ble;
+mod commands;
 mod display;
-mod spark_message;
+mod radio;
+mod storage;
+mod touch;
 
-pub type DisplayString = arrayvec::ArrayString<40>;
-static CHANNEL: Channel<CriticalSectionRawMutex, DisplayString, 40> = Channel::new();
+use amp_list::LINKS;
+use defmt::unwrap;
+use defmt_rtt as _;
+use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::channel::Channel;
+use embassy_sync::signal::Signal;
+use panic_probe as _;
+use ui::{Status, Update};
 
-#[esp_hal_embassy::main]
+use crate::commands::Requests;
+use crate::storage::Storage;
+use crate::touch::Touch;
+
+/// What to ask of the amp on each link.
+static REQUESTS: [Requests; LINKS] = [const { Requests::new() }; LINKS];
+/// The slot of the amp that was tapped last.
+static SELECTION: Signal<CriticalSectionRawMutex, usize> = Signal::new();
+static STATUS: Channel<CriticalSectionRawMutex, Update, 4> = Channel::new();
+static TOUCHES: Channel<CriticalSectionRawMutex, ui::Touch, 4> = Channel::new();
+
+#[embassy_executor::main(
+    executor = "embassy_rp::executor::Executor",
+    entry = "cortex_m_rt::entry"
+)]
 async fn main(spawner: Spawner) {
-    defmt::info!("Hello world");
-    let peripherals = esp_hal::init(esp_hal::Config::default().with_cpu_clock(CpuClock::max()));
-    let timg0 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG0);
-    let timg1 = esp_hal::timer::timg::TimerGroup::new(peripherals.TIMG1);
-    esp_hal_embassy::init(timg0.timer0);
+    let p = embassy_rp::init(Default::default());
 
-    esp_alloc::heap_allocator!(size: 72 * 1024);
+    let mut display = display::init(
+        display::Pins {
+            clk: p.PIN_18,
+            mosi: p.PIN_19,
+            cs: p.PIN_17,
+            dc: p.PIN_20,
+            rst: p.PIN_21,
+            backlight: p.PIN_22,
+        },
+        p.SPI0,
+    );
+    let mut touch = Touch::new(
+        touch::Pins {
+            clk: p.PIN_10,
+            mosi: p.PIN_11,
+            miso: p.PIN_12,
+            cs: p.PIN_13,
+            irq: p.PIN_14,
+        },
+        p.SPI1,
+    );
 
-    spawner.spawn(ble::run(
-        timg0.timer1,
-        peripherals.RNG,
-        peripherals.RADIO_CLK,
-        peripherals.BT,
-        CHANNEL.sender(),
-    )).unwrap();
+    // This comes before the radio starts, as saving would disturb it.
+    let mut storage = Storage::new(p.FLASH);
+    let calibration = match storage.load() {
+        Some(calibration) if !touch.is_held().await => calibration,
+        _ => {
+            let calibration = touch::calibrate(&mut touch, &mut display).await;
+            storage.save(calibration);
+            calibration
+        }
+    };
 
-    // +-------+------+------+---------+
-    // | ESP32 |      |      | Display |
-    // | WROOM | GPIO | VSPI |   pin   |
-    // +-------+------+------+---------+
-    // |  D18  |  18  | CLK  |   SCL   |
-    // |  D19  |  19  | MISO |   SDA   |
-    // |  D23  |  23  | MOSI |   N/A   |
-    // |  D5   |  5   | CS   |   CS    |
-    // |  D4   |  4   |      |   RES   |
-    // |  D2   |  2   |      |   DC    |
-    // +-------+------+------+---------+
+    spawner.spawn(unwrap!(display::run(
+        display,
+        STATUS.receiver(),
+        TOUCHES.receiver(),
+        &REQUESTS,
+        &SELECTION
+    )));
+    spawner.spawn(unwrap!(touch::run(touch, calibration, TOUCHES.sender())));
+    STATUS.send(Update::Link(0, Status::Starting)).await;
 
-    spawner.spawn(display::run(
-        peripherals.GPIO18.into(), // sclk
-        peripherals.GPIO19.into(), // mosi
-        peripherals.GPIO4.into(),  // rst
-        peripherals.GPIO5.into(),  // cs
-        peripherals.GPIO2.into(),  // dc
-        peripherals.GPIO15.into(), // Backlight
-        peripherals.GPIO21.into(), // miso
-        timg1.timer0,       // timer
-        peripherals.SPI3,   // spi
-        CHANNEL.receiver(),
-    )).unwrap();
+    let (controller, _control) = radio::init(
+        spawner,
+        radio::Pins {
+            pwr: p.PIN_23,
+            dio: p.PIN_24,
+            cs: p.PIN_25,
+            clk: p.PIN_29,
+        },
+        p.PIO0,
+        p.DMA_CH0,
+        p.DMA_CH1,
+    )
+    .await;
 
-    loop {
-        defmt::info!("Main loop");
-        Timer::after(Duration::from_secs(10)).await;
-    }
+    ble::run(controller, &REQUESTS, &SELECTION, STATUS.sender()).await
 }

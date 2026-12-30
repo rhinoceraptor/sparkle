@@ -1,0 +1,12 @@
+[package]
+name = "ui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+amp-list = { path = "../amp-list" }
+embedded-graphics = "0.8.2"
+heapless = "0.9"
+profont = "0.7"
+spark-protocol = { path = "../spark-protocol" }
+tinybmp = "0.6"
