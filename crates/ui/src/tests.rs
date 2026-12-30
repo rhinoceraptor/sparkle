@@ -6,7 +6,7 @@ use embedded_graphics::primitives::PointsIter;
 use spark_protocol::{Effect, Pitch};
 
 use super::*;
-use crate::layout::{dial_cells, effect_cell, model_cell, navigation_cell, preset_action_cell};
+use crate::layout::{action_cell, dial_cells, effect_cell, model_cell, navigation_cell};
 
 /// Remembers what color every pixel is.
 struct Screen(Vec<Rgb565>);
@@ -105,6 +105,7 @@ impl Tester {
     /// Redraws everything, to compare it with what was only updated.
     fn redraw(&self) -> Vec<Rgb565> {
         let mut screen = Screen(self.screen.0.clone());
+        self.ui.draw_actions(&mut screen).unwrap();
         self.ui.draw_body(&mut screen).unwrap();
         screen.0
     }
@@ -158,11 +159,11 @@ fn count_covered(cells: impl Iterator<Item = Rectangle>) -> Vec<i32> {
 
 #[test]
 fn cells_cover_the_screen_without_overlapping() {
-    let actions = [Button::Save, Button::Reset].map(preset_action_cell);
+    let actions = layout::ACTIONS.map(action_cell);
     let amps = (0..SLOTS).map(layout::amp_cell).chain(actions);
     let presets = (0..PRESETS.len()).map(layout::preset_cell);
     let effects = Slot::ALL.into_iter().map(effect_cell);
-    let cells = presets.chain(effects).chain([layout::NAME, layout::TUNER]);
+    let cells = presets.chain(effects).chain([layout::NAME]);
     assert!(
         count_covered(amps.clone().chain(cells))
             .iter()
@@ -560,7 +561,7 @@ fn dial_names_fit() {
 #[test]
 fn saves_after_confirming() {
     let mut tester = Tester::connected();
-    let save = preset_action_cell(Button::Save);
+    let save = action_cell(Button::Save);
     assert!(!tester.is_active(save));
     tester.show(Status::Done(switch("Booster", false)));
     assert!(tester.is_active(save));
@@ -584,27 +585,80 @@ fn saves_after_confirming() {
 }
 
 #[test]
+fn only_offers_to_save_changes() {
+    let mut tester = Tester::connected();
+    let save = action_cell(Button::Save);
+    let is_offered = |tester: &mut Tester| {
+        let is_shown = tester.is_active(save);
+        tester.tap(save);
+        assert_eq!(tester.ui.save == Save::Confirming, is_shown);
+        assert_eq!(tester.screen.0, tester.redraw());
+        is_shown
+    };
+    assert!(!is_offered(&mut tester));
+
+    // Going back to how it was also cancels saving.
+    tester.show(Status::Done(switch("Booster", false)));
+    assert!(is_offered(&mut tester));
+    tester.show(Status::Done(switch("Booster", true)));
+    assert_eq!(tester.ui.save, Save::Idle);
+    assert!(!is_offered(&mut tester));
+
+    // The amp may tell us about a change only by sending the tone.
+    let mut changed = tone();
+    changed.turn("GK800", 0, 56);
+    tester.show(Status::Received(Message::Tone(changed.clone())));
+    assert!(is_offered(&mut tester));
+    tester.show(Status::Received(Message::Tone(tone())));
+    assert!(!is_offered(&mut tester));
+
+    // Another preset has other settings.
+    let preset = NonZeroU8::new(2);
+    tester.show(Status::Received(Message::HardwarePreset(preset)));
+    assert!(!is_offered(&mut tester));
+    tester.show(Status::Received(Message::Tone(changed)));
+    assert!(!is_offered(&mut tester));
+
+    // After saving, those are what to compare with.
+    tester.show(Status::Done(switch("Booster", false)));
+    tester.show(Status::Saved(true));
+    assert!(!is_offered(&mut tester));
+    let mut saved = tester.ui.tone.clone().unwrap();
+    tester.show(Status::Received(Message::Tone(saved.clone())));
+    assert!(!is_offered(&mut tester));
+    tester.show(Status::Done(switch("Booster", true)));
+    assert!(is_offered(&mut tester));
+
+    // Changed before we knew the settings, so there's nothing to compare with.
+    tester.show(Status::Received(Message::HardwarePreset(preset)));
+    tester.show(Status::Done(switch("Booster", false)));
+    saved.switch("Booster", false);
+    tester.show(Status::Received(Message::Tone(saved)));
+    assert!(is_offered(&mut tester));
+}
+
+#[test]
 fn resets_to_the_stored_preset() {
     let mut tester = Tester::connected();
     tester.open_dials(Slot::Amp);
     tester.tap(dial_cells(0, 5).increase);
-    assert!(tester.is_active(preset_action_cell(Button::Save)));
+    assert!(tester.is_active(action_cell(Button::Save)));
     let command = Command::SetHardwarePreset(NonZeroU8::new(1).unwrap());
-    let action = tester.tap(preset_action_cell(Button::Reset));
+    let action = tester.tap(action_cell(Button::Reset));
     assert_eq!(action, Some(Action::Send(command.clone())));
     tester.show(Status::Done(command));
     tester.show(Status::Received(Message::Tone(tone())));
-    assert!(!tester.is_active(preset_action_cell(Button::Save)));
+    assert!(!tester.is_active(action_cell(Button::Save)));
     assert_eq!(tester.screen.0, tester.redraw());
 }
 
 #[test]
 fn only_saves_while_a_preset_is_known() {
     let mut tester = Tester::connected();
-    let cells = [Button::Save, Button::Reset].map(preset_action_cell);
+    let cells = [Button::Save, Button::Reset].map(action_cell);
     tester.tap(cells[0]);
     tester.show(Status::Waiting);
-    for cell in cells {
+    for cell in cells.into_iter().chain([action_cell(Button::Tuner)]) {
         assert_eq!(tester.tap(cell), None);
         assert_eq!(tester.tap(cell), None);
         assert!(
@@ -623,7 +677,7 @@ fn hear(tester: &mut Tester, note: u8, cents: i8) {
 fn tunes() {
     let mut tester = Tester::connected();
     let on = Command::SwitchTuner(true);
-    let action = tester.tap(layout::TUNER);
+    let action = tester.tap(action_cell(Button::Tuner));
     assert_eq!(action, Some(Action::Send(on.clone())));
     assert_eq!(tester.ui.view, View::Effects);
     tester.show(Status::Done(on));
@@ -693,12 +747,12 @@ fn tuner_follows_the_amp() {
 fn hides_the_tuner_if_the_amp_has_none() {
     let mut tester = Tester::connected();
     tester.show(Status::Failed(Command::SwitchTuner(true)));
-    assert_eq!(tester.tap(layout::TUNER), None);
+    assert_eq!(tester.tap(action_cell(Button::Tuner)), None);
     assert_eq!(tester.screen.0, tester.redraw());
     // Another amp may have one.
     tester.show(Status::Connecting);
     tester.show(Status::Received(Message::Tone(tone())));
-    assert!(tester.tap(layout::TUNER).is_some());
+    assert!(tester.tap(action_cell(Button::Tuner)).is_some());
 }
 
 fn amps(selected: usize) -> Update {

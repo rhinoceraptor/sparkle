@@ -160,11 +160,13 @@ pub struct Ui {
     message: AmpName,
     pressed: Option<Pressed>,
     save: Save,
-    /// Whether something changed since the preset was selected or saved, as far
-    /// as we know.
-    is_edited: bool,
     preset: Option<NonZeroU8>,
     tone: Option<Tone>,
+    /// What the preset's settings are, once we know. Without changes since then,
+    /// there's nothing to save.
+    stored: Option<Tone>,
+    /// Something changed before we knew that, so we can't compare them.
+    is_changed_early: bool,
     firmware: Option<u32>,
     tuner: Tuner,
     /// We asked the amp to turn off the tuner. Until it has, there can be some
@@ -183,9 +185,10 @@ impl Ui {
             message: AmpName::new(),
             pressed: None,
             save: Save::Idle,
-            is_edited: false,
             preset: None,
             tone: None,
+            stored: None,
+            is_changed_early: false,
             firmware: None,
             tuner: Tuner::default(),
             is_closing_tuner: false,
@@ -220,17 +223,17 @@ impl Ui {
             Status::Failed(Command::SwitchTuner(is_on)) => {
                 self.is_closing_tuner = false;
                 self.has_tuner &= !is_on;
-                match self.view {
-                    View::Effects => self.draw_tuner_button(display),
-                    _ => Ok(()),
-                }
+                self.draw_actions(display)
             }
             // We'll be told what the amp did instead.
             Status::Failed(_) => Ok(()),
             Status::Saved(is_saved) => {
                 self.save = if is_saved { Save::Idle } else { Save::Failed };
-                self.is_edited &= !is_saved;
-                self.draw_preset_actions(display)
+                if is_saved {
+                    // We'll be told what they are now.
+                    self.forget_stored();
+                }
+                self.draw_actions(display)
             }
         }
     }
@@ -249,7 +252,14 @@ impl Ui {
                 Ok(())
             }
             Message::HardwarePreset(preset) => self.show_preset(display, preset),
-            Message::Tone(tone) => self.show_tone(display, tone),
+            Message::Tone(tone) => {
+                let was_edited = self.is_edited();
+                if self.stored.is_none() && !self.is_changed_early {
+                    self.stored = Some(tone.clone());
+                }
+                self.show_tone(display, tone)?;
+                self.update_save(display, was_edited)
+            }
             Message::DialTurned {
                 model,
                 number,
@@ -328,7 +338,7 @@ impl Ui {
                 // Anything else means no.
                 if self.save == Save::Confirming && button != Some(Button::Save) {
                     self.save = Save::Idle;
-                    self.draw_preset_actions(display)?;
+                    self.draw_actions(display)?;
                 }
                 match button {
                     Some(button) => self.press(display, button, point),
@@ -390,7 +400,7 @@ impl Ui {
                 self.pressed = Some(Pressed::Slider(row));
                 return self.slide(display, row, point);
             }
-            Button::Tuner if self.has_tuner => {
+            Button::Tuner if self.has_tuner && self.tone.is_some() => {
                 self.is_closing_tuner = false;
                 return Ok(Some(Action::Send(Command::SwitchTuner(true))));
             }
@@ -417,14 +427,48 @@ impl Ui {
         let Some(preset) = self.active_preset() else {
             return Ok(None);
         };
+        if !self.is_edited() {
+            return Ok(None);
+        }
         let (next, action) = match self.save {
             Save::Idle | Save::Failed => (Save::Confirming, None),
             Save::Confirming => (Save::Saving, Some(Action::Save(preset))),
             Save::Saving => return Ok(None),
         };
         self.save = next;
-        self.draw_preset_actions(display)?;
+        self.draw_actions(display)?;
         Ok(action)
+    }
+
+    /// Whether the settings in use differ from the preset's, as far as we know.
+    fn is_edited(&self) -> bool {
+        match (&self.tone, &self.stored) {
+            (Some(tone), Some(stored)) => tone != stored,
+            _ => self.is_changed_early,
+        }
+    }
+
+    /// The preset's settings are different now. The next tone tells us what they
+    /// are, unless something is changed first.
+    fn forget_stored(&mut self) {
+        self.stored = None;
+        self.is_changed_early = false;
+    }
+
+    /// Shows or hides the button to save, if there's something to save now, or not
+    /// anymore.
+    fn update_save<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        was_edited: bool,
+    ) -> Result<(), D::Error> {
+        if self.is_edited() == was_edited {
+            return Ok(());
+        }
+        if self.save != Save::Saving {
+            self.save = Save::Idle;
+        }
+        self.draw_actions(display)
     }
 
     /// The preset that can be saved or reset, if everything is known.
@@ -610,10 +654,10 @@ impl Ui {
         self.tone = None;
         self.pressed = None;
         self.save = Save::Idle;
-        self.is_edited = false;
+        self.forget_stored();
         // The tests check that all of ours fit.
         self.message = message.try_into().unwrap_or_default();
-        self.draw_preset_actions(display)?;
+        self.draw_actions(display)?;
         if self.view == View::Message {
             self.draw_message(display)
         } else {
@@ -654,15 +698,12 @@ impl Ui {
         previous: &Self,
         is_covered: bool,
     ) -> Result<(), D::Error> {
-        self.draw_preset_actions(display)?;
+        self.draw_actions(display)?;
         if is_covered || (self.view, previous.view) != (View::Effects, View::Effects) {
             return self.draw_body(display);
         }
         if self.preset != previous.preset {
             self.draw_presets(display)?;
-        }
-        if self.has_tuner != previous.has_tuner {
-            self.draw_tuner_button(display)?;
         }
         self.draw_effects(display, previous.tone.as_ref())
     }
@@ -673,11 +714,11 @@ impl Ui {
         preset: Option<NonZeroU8>,
     ) -> Result<(), D::Error> {
         self.preset = preset;
-        self.is_edited = false;
+        self.forget_stored();
         if self.save != Save::Saving {
             self.save = Save::Idle;
         }
-        self.draw_preset_actions(display)?;
+        self.draw_actions(display)?;
         match self.view {
             View::Message | View::Effects => self.draw_presets(display),
             // They're covered up.
@@ -691,15 +732,14 @@ impl Ui {
         display: &mut D,
         change: impl FnOnce(&mut Tone),
     ) -> Result<(), D::Error> {
+        let was_edited = self.is_edited();
+        self.is_changed_early |= self.stored.is_none();
         let Some(mut tone) = self.tone.clone() else {
             return Ok(());
         };
         change(&mut tone);
-        if !self.is_edited {
-            self.is_edited = true;
-            self.draw_preset_actions(display)?;
-        }
-        self.show_tone(display, tone)
+        self.show_tone(display, tone)?;
+        self.update_save(display, was_edited)
     }
 
     /// Redraws only what's different, as redrawing everything flickers.
@@ -719,7 +759,7 @@ impl Ui {
             (View::Models { .. } | View::Dials { .. }, _) => self.draw_body(display),
             (View::Message | View::Effects, _) => {
                 self.open(display, View::Effects)?;
-                self.draw_preset_actions(display)
+                self.draw_actions(display)
             }
         }
     }
@@ -734,25 +774,12 @@ impl Ui {
             }
             View::Effects => {
                 self.draw_presets(display)?;
-                self.draw_tuner_button(display)?;
                 self.draw_effects(display, None)
             }
             View::Models { slot, page } => self.draw_models(display, slot, page),
             View::Dials { slot } => self.draw_dials(display, slot),
             View::Tuner => self.tuner.draw(display),
         }
-    }
-
-    fn draw_tuner_button<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-    ) -> Result<(), D::Error> {
-        let (color, label) = match self.has_tuner {
-            true => (BUTTON, "Tuner"),
-            false => (BACKGROUND, ""),
-        };
-        let area = layout::TUNER.offset(-MARGIN);
-        draw_label(display, area, color, &PROFONT_14_POINT, label)
     }
 
     fn draw_dials<D: DrawTarget<Color = Rgb565>>(
@@ -794,27 +821,28 @@ impl Ui {
         Ok(())
     }
 
-    /// Draws the buttons to save and reset the preset, if there is one.
-    fn draw_preset_actions<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-    ) -> Result<(), D::Error> {
-        let (save, is_highlighted) = match self.save {
-            Save::Idle => ("Save", self.is_edited),
-            Save::Confirming => ("Sure?", true),
-            Save::Saving => ("Saving", false),
-            Save::Failed => ("Failed", true),
+    /// Draws the buttons to the right of the amps, as far as there's a use for
+    /// them.
+    fn draw_actions<D: DrawTarget<Color = Rgb565>>(&self, display: &mut D) -> Result<(), D::Error> {
+        let save = match self.save {
+            Save::Idle => "Save",
+            Save::Confirming => "Sure?",
+            Save::Saving => "Saving",
+            Save::Failed => "Failed",
         };
-        let buttons = [
-            (Button::Save, save, is_highlighted),
-            (Button::Reset, "Reset", false),
-        ];
-        for (button, label, is_highlighted) in buttons {
-            let (label, color) = match self.active_preset() {
-                Some(_) => (label, button_color(is_highlighted)),
-                None => ("", BACKGROUND),
+        let has_preset = self.active_preset().is_some();
+        let is_saving = self.save == Save::Saving;
+        for button in layout::ACTIONS {
+            let (label, is_offered) = match button {
+                Button::Tuner => ("Tuner", self.has_tuner && self.tone.is_some()),
+                Button::Save => (save, has_preset && (is_saving || self.is_edited())),
+                _ => ("Reset", has_preset),
             };
-            let area = layout::preset_action_cell(button).offset(-MARGIN);
+            let (label, color) = match is_offered {
+                true => (label, button_color(button == Button::Save && !is_saving)),
+                false => ("", BACKGROUND),
+            };
+            let area = layout::action_cell(button).offset(-MARGIN);
             draw_label(display, area, color, &PROFONT_12_POINT, label)?;
         }
         Ok(())

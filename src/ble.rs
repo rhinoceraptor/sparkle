@@ -304,6 +304,8 @@ async fn talk(
     let exchange = Exchange::default();
     // Another preset was selected on the amp, so there's a new tone.
     let tone_changed = Signal::<NoopRawMutex, ()>::new();
+    // We ignored a tone, and haven't asked for another one yet.
+    let is_tone_missed = Cell::new(false);
 
     let receive = async {
         let mut decoder = Decoder::default();
@@ -325,11 +327,16 @@ async fn talk(
                             tone_changed.signal(());
                         }
                         log(status.link, &message);
-                        // This would move a dial back that was turned in the
-                        // meantime. We'll ask again after that command.
-                        let is_outdated = is_tone && !requests.commands.is_empty();
                         let is_stored =
                             matches!(answered, Some(Request::Command(Command::GetStoredTone(_))));
+                        // This would move a dial back that was turned in the
+                        // meantime, or be from the previous preset. We'll ask
+                        // again later.
+                        let is_changing = tone_changed.signaled() || !requests.commands.is_empty();
+                        let is_outdated = is_tone && !is_stored && is_changing;
+                        if is_outdated {
+                            is_tone_missed.set(true);
+                        }
                         if !is_outdated && !is_stored {
                             status.send(Status::Received(message)).await;
                         }
@@ -398,6 +405,9 @@ async fn talk(
                 _ => {}
             }
             let is_done = writer.send(&command).await?;
+            if is_tone_missed.take() {
+                check_at = Some(Instant::now() + SETTLE_TIME);
+            }
             if !is_done {
                 status.send(Status::Failed(command)).await;
                 // Find out what the amp is doing instead. This also asks for

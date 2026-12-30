@@ -24,11 +24,11 @@ pub const EFFECTS: [Slot; 6] = [
     Slot::Reverb,
 ];
 
-const AMP_CELL: Size = Size::new(90, 44);
+const AMP_CELL: Size = Size::new(75, 44);
 /// These are to the right of the amps.
-const PRESET_ACTIONS: [Button; 2] = [Button::Save, Button::Reset];
-const PRESET_ACTION_CELL: Size = Size::new(
-    (SCREEN.width - AMP_CELL.width * SLOTS as u32) / PRESET_ACTIONS.len() as u32,
+pub const ACTIONS: [Button; 3] = [Button::Tuner, Button::Save, Button::Reset];
+const ACTION_CELL: Size = Size::new(
+    (SCREEN.width - AMP_CELL.width * SLOTS as u32) / ACTIONS.len() as u32,
     AMP_CELL.height,
 );
 const EFFECT_CELL: Size = Size::new(SCREEN.width / EFFECTS.len() as u32, 92);
@@ -54,17 +54,8 @@ const MAIN: Rectangle = Rectangle::new(
 );
 
 const NAME_HEIGHT: u32 = 36;
-const TUNER_WIDTH: u32 = 80;
 /// The name of the tone.
-pub const NAME: Rectangle = Rectangle::new(
-    MAIN.top_left,
-    Size::new(MAIN.size.width - TUNER_WIDTH, NAME_HEIGHT),
-);
-/// The button for the tuner, next to that.
-pub const TUNER: Rectangle = Rectangle::new(
-    Point::new((SCREEN.width - TUNER_WIDTH) as i32, MAIN.top_left.y),
-    Size::new(TUNER_WIDTH, NAME_HEIGHT),
-);
+pub const NAME: Rectangle = Rectangle::new(MAIN.top_left, Size::new(MAIN.size.width, NAME_HEIGHT));
 /// The amp model.
 const AMP_MODEL: Rectangle = Rectangle::new(
     Point::new(MAIN.top_left.x, MAIN.top_left.y + NAME_HEIGHT as i32),
@@ -113,9 +104,9 @@ pub fn button_at(view: View, dials: usize, point: Point) -> Option<Button> {
     if let Some(slot) = (0..SLOTS).find(|&slot| amp_cell(slot).contains(point)) {
         return Some(Button::Amp(slot));
     }
-    if let Some(action) = PRESET_ACTIONS
+    if let Some(action) = ACTIONS
         .into_iter()
-        .find(|&action| preset_action_cell(action).contains(point))
+        .find(|&action| action_cell(action).contains(point))
     {
         return Some(action);
     }
@@ -140,9 +131,6 @@ pub fn button_at(view: View, dials: usize, point: Point) -> Option<Button> {
     if view != View::Effects {
         return None;
     }
-    if TUNER.contains(point) {
-        return Some(Button::Tuner);
-    }
     Slot::ALL
         .into_iter()
         .find(|&slot| effect_cell(slot).contains(point))
@@ -159,10 +147,10 @@ pub fn amp_cell(slot: usize) -> Rectangle {
     Rectangle::new(Point::new(slot as i32 * AMP_CELL.width as i32, 0), AMP_CELL)
 }
 
-/// Where the buttons to save and reset the preset are.
-pub fn preset_action_cell(action: Button) -> Rectangle {
+/// Where the buttons to the right of the amps are.
+pub fn action_cell(action: Button) -> Rectangle {
     let amps = AMP_CELL.width * SLOTS as u32;
-    row_cell(&PRESET_ACTIONS, action, amps, 0, PRESET_ACTION_CELL)
+    row_cell(&ACTIONS, action, amps, 0, ACTION_CELL)
 }
 
 /// Where a button of the row at the bottom is.

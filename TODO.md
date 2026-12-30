@@ -30,6 +30,8 @@
 - [ ] The reverb's Dwell, Time, Low Cut and High Cut aren't mixed up. Compare them
       with the app
 - [ ] "Save" stores the preset on only the current shown amps
+- [ ] "Save" only appears while something differs from the preset, and goes away when
+      that's changed back, on both amps
 - [ ] "Save" works on both amps, and the preset is still there after turning the amp
       off and on. A Spark 40 may confirm it without storing anything
 - [x] "Reset" goes back to the stored preset

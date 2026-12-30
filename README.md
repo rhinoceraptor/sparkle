@@ -13,14 +13,14 @@ Pico 2 W, with a touch screen:
 - The rest shows the preset's name, the amp model, and the effects along the
   bottom. Press one briefly to turn it on or off, or for longer to choose
   another.
-- "Tuner" turns on the amp's tuner, and shows the note and how far off it is. Touch
+- "Tuner", in the bar, turns on the amp's tuner, and shows the note and how far off it is. Touch
   anywhere to close it. It also opens and closes along with the amp's own tuner.
 - "Dials", below that list, has the dials of what's in use. Drag a slider, or use
   the buttons on either end for small steps. The noise gate has no list, so
   holding it opens its dials.
-- None of that changes the preset stored on the amp. "Save", at the top right, is
-  highlighted once something has changed. Press it twice to replace the stored
-  preset. "Reset" goes back to it.
+- None of that changes the preset stored on the amp. "Save" appears at
+  the top right while something differs from it. Press it twice to replace the
+  stored preset. "Reset" goes back to it.
 
 It works with a Spark 2 and a Spark 40. Storing presets hasn't been confirmed on
 either yet.
