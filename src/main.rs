@@ -11,8 +11,7 @@ mod radio;
 mod storage;
 mod touch;
 
-use core::num::NonZeroU8;
-
+use amp_list::LINKS;
 use defmt::unwrap;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
@@ -20,19 +19,17 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use panic_probe as _;
-use ui::Status;
+use ui::{Status, Update};
 
-use crate::commands::Commands;
+use crate::commands::Requests;
 use crate::storage::Storage;
 use crate::touch::Touch;
 
-/// Commands to send to the amp. They are dropped while it isn't connected.
-static COMMANDS: Commands = Commands::new();
-/// The preset to store the settings in use as.
-static SAVE: Signal<CriticalSectionRawMutex, NonZeroU8> = Signal::new();
+/// What to ask of the amp on each link.
+static REQUESTS: [Requests; LINKS] = [const { Requests::new() }; LINKS];
 /// The slot of the amp that was tapped last.
 static SELECTION: Signal<CriticalSectionRawMutex, usize> = Signal::new();
-static STATUS: Channel<CriticalSectionRawMutex, Status, 4> = Channel::new();
+static STATUS: Channel<CriticalSectionRawMutex, Update, 4> = Channel::new();
 static TOUCHES: Channel<CriticalSectionRawMutex, ui::Touch, 4> = Channel::new();
 
 #[embassy_executor::main(
@@ -79,12 +76,11 @@ async fn main(spawner: Spawner) {
         display,
         STATUS.receiver(),
         TOUCHES.receiver(),
-        &COMMANDS,
-        &SAVE,
+        &REQUESTS,
         &SELECTION
     )));
     spawner.spawn(unwrap!(touch::run(touch, calibration, TOUCHES.sender())));
-    STATUS.send(Status::Starting).await;
+    STATUS.send(Update::Link(0, Status::Starting)).await;
 
     let (controller, _control) = radio::init(
         spawner,
@@ -100,9 +96,5 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
-    let requests = ble::Requests {
-        commands: &COMMANDS,
-        save: &SAVE,
-    };
-    ble::run(controller, requests, &SELECTION, STATUS.sender()).await
+    ble::run(controller, &REQUESTS, &SELECTION, STATUS.sender()).await
 }

@@ -3,7 +3,7 @@ extern crate std;
 use std::vec::Vec;
 
 use embedded_graphics::primitives::PointsIter;
-use spark_protocol::Effect;
+use spark_protocol::{Effect, Pitch};
 
 use super::*;
 use crate::layout::{dial_cells, effect_cell, model_cell, navigation_cell, preset_action_cell};
@@ -162,7 +162,7 @@ fn cells_cover_the_screen_without_overlapping() {
     let amps = (0..SLOTS).map(layout::amp_cell).chain(actions);
     let presets = (0..PRESETS.len()).map(layout::preset_cell);
     let effects = Slot::ALL.into_iter().map(effect_cell);
-    let cells = presets.chain(effects).chain([layout::NAME]);
+    let cells = presets.chain(effects).chain([layout::NAME, layout::TUNER]);
     assert!(
         count_covered(amps.clone().chain(cells))
             .iter()
@@ -612,4 +612,214 @@ fn only_saves_while_a_preset_is_known() {
                 .all(|point| tester.screen.0[index(point)] == BACKGROUND)
         );
     }
+}
+
+fn hear(tester: &mut Tester, note: u8, cents: i8) {
+    let pitch = Pitch { note, cents };
+    tester.show(Status::Received(Message::Tuner(Some(pitch))));
+}
+
+#[test]
+fn tunes() {
+    let mut tester = Tester::connected();
+    let on = Command::SwitchTuner(true);
+    let action = tester.tap(layout::TUNER);
+    assert_eq!(action, Some(Action::Send(on.clone())));
+    assert_eq!(tester.ui.view, View::Effects);
+    tester.show(Status::Done(on));
+    assert_eq!(tester.ui.view, View::Tuner);
+    tester.show(Status::Received(Message::Tuner(None)));
+    assert_eq!(tester.screen.0, tester.redraw());
+    // The last two aren't notes that should happen.
+    for (note, cents) in [
+        (4, -50),
+        (4, -5),
+        (4, -4),
+        (4, 0),
+        (6, 50),
+        (12, 127),
+        (255, -128),
+    ] {
+        hear(&mut tester, note, cents);
+        assert_eq!(tester.screen.0, tester.redraw(), "{note} {cents}");
+    }
+    tester.show(Status::Received(Message::Tuner(None)));
+    assert_eq!(tester.screen.0, tester.redraw());
+}
+
+#[test]
+fn touching_anything_closes_the_tuner() {
+    for cell in [layout::amp_cell(1), effect_cell(Slot::Amp)] {
+        let mut tester = Tester::connected();
+        hear(&mut tester, 4, 0);
+        assert_eq!(tester.ui.view, View::Tuner);
+        let off = Command::SwitchTuner(false);
+        assert_eq!(tester.tap(cell), Some(Action::Send(off.clone())));
+        // This one was already on its way.
+        hear(&mut tester, 4, 0);
+        assert_eq!(tester.ui.view, View::Effects);
+        assert_eq!(tester.screen.0, tester.redraw());
+        // If it's turned on again, it was on the amp.
+        tester.show(Status::Done(off));
+        hear(&mut tester, 4, 0);
+        assert_eq!(tester.ui.view, View::Tuner);
+    }
+}
+
+#[test]
+fn tuner_follows_the_amp() {
+    let mut tester = Tester::connected();
+    tester.show(Status::Received(Message::TunerSwitched(true)));
+    assert_eq!(tester.ui.view, View::Tuner);
+    // Nothing else draws over it.
+    let before = tester.screen.0.clone();
+    let preset = NonZeroU8::new(2);
+    tester.show(Status::Received(Message::HardwarePreset(preset)));
+    let (model, is_on) = (id("Booster"), false);
+    tester.show(Status::Received(Message::EffectSwitched { model, is_on }));
+    assert!(tester.looks_like(BODY, &before));
+    tester.show(Status::Received(Message::TunerSwitched(false)));
+    assert_eq!(tester.ui.view, View::Effects);
+    assert!(tester.is_active(layout::preset_cell(1)));
+
+    tester.show(Status::Received(Message::TunerSwitched(true)));
+    tester.show(Status::Waiting);
+    assert_eq!(tester.ui.view, View::Message);
+    hear(&mut tester, 4, 0);
+    assert_eq!(tester.ui.view, View::Message);
+}
+
+#[test]
+fn hides_the_tuner_if_the_amp_has_none() {
+    let mut tester = Tester::connected();
+    tester.show(Status::Failed(Command::SwitchTuner(true)));
+    assert_eq!(tester.tap(layout::TUNER), None);
+    assert_eq!(tester.screen.0, tester.redraw());
+    // Another amp may have one.
+    tester.show(Status::Connecting);
+    tester.show(Status::Received(Message::Tone(tone())));
+    assert!(tester.tap(layout::TUNER).is_some());
+}
+
+fn amps(selected: usize) -> Update {
+    let name = |name: &str| Some(name.try_into().unwrap());
+    Update::Amps {
+        names: [name("Spark 2"), name("Spark 40"), None, None],
+        selected: Some(selected),
+        link: selected,
+    }
+}
+
+/// Two connected amps, on presets 1 and 2, with the first one shown.
+fn two_amps() -> (Screen, Screens) {
+    let mut screen = Screen(Vec::from([Rgb565::RED; 480 * 320]));
+    let mut screens = Screens::new(&mut screen).unwrap();
+    screens.show(&mut screen, amps(0)).unwrap();
+    for (link, preset) in [(0, 1), (1, 2)] {
+        for status in [
+            Status::Connecting,
+            Status::Connected,
+            Status::Received(Message::HardwarePreset(NonZeroU8::new(preset))),
+            Status::Received(Message::Tone(tone())),
+        ] {
+            screens
+                .show(&mut screen, Update::Link(link, status))
+                .unwrap();
+        }
+    }
+    (screen, screens)
+}
+
+#[test]
+fn hidden_amps_dont_draw() {
+    let (mut screen, mut screens) = two_amps();
+    let before = screen.0.clone();
+    for status in [
+        Status::Done(switch("Booster", false)),
+        Status::Received(Message::Tuner(None)),
+        Status::Waiting,
+    ] {
+        screens.show(&mut screen, Update::Link(1, status)).unwrap();
+        assert!(screen.0 == before);
+    }
+}
+
+#[test]
+fn switching_shows_what_happened_meanwhile() {
+    let (mut screen, mut screens) = two_amps();
+    let first = screen.0.clone();
+    let changes = [
+        Status::Done(switch("Booster", false)),
+        Status::Done(replace("GK800", "AmericanHighGain")),
+        Status::Failed(Command::SwitchTuner(true)),
+    ];
+    for status in changes.clone() {
+        screens.show(&mut screen, Update::Link(1, status)).unwrap();
+    }
+    screens.show(&mut screen, amps(1)).unwrap();
+
+    // It looks like it was shown all along.
+    let mut expected = Tester::new();
+    draw_amps(
+        &mut expected.screen,
+        &[
+            Some("Spark 2".try_into().unwrap()),
+            Some("Spark 40".try_into().unwrap()),
+            None,
+            None,
+        ],
+        Some(1),
+    )
+    .unwrap();
+    expected.show(Status::Connecting);
+    let preset = NonZeroU8::new(2);
+    expected.show(Status::Received(Message::HardwarePreset(preset)));
+    expected.show(Status::Received(Message::Tone(tone())));
+    for status in changes {
+        expected.show(status);
+    }
+    assert!(screen.0 == expected.screen.0);
+
+    screens.show(&mut screen, amps(0)).unwrap();
+    assert!(screen.0 == first);
+}
+
+#[test]
+fn touches_are_for_the_amp_thats_shown() {
+    let (mut screen, mut screens) = two_amps();
+    let toggle = |screens: &mut Screens, screen: &mut Screen| {
+        let press = Touch::Press(effect_cell(Slot::Drive).center());
+        assert_eq!(screens.touch(screen, press).unwrap(), None);
+        screens.touch(screen, Touch::Release).unwrap()
+    };
+    let action = || Action::Send(switch("Booster", false));
+    assert_eq!(toggle(&mut screens, &mut screen), Some((0, action())));
+    screens.show(&mut screen, amps(1)).unwrap();
+    assert_eq!(toggle(&mut screens, &mut screen), Some((1, action())));
+}
+
+#[test]
+fn switching_to_a_missing_amp_shows_the_message() {
+    let (mut screen, mut screens) = two_amps();
+    let waiting = Update::Link(1, Status::Waiting);
+    screens.show(&mut screen, waiting.clone()).unwrap();
+    screens.show(&mut screen, amps(1)).unwrap();
+    assert_eq!(screens.amps[1].message, "Waiting for amp...");
+    let switched = screen.0.clone();
+    screens.show(&mut screen, waiting).unwrap();
+    assert!(screen.0 == switched);
+}
+
+#[test]
+fn switching_closes_the_dials() {
+    let (mut screen, mut screens) = two_amps();
+    let before = screen.0.clone();
+    screens
+        .touch(&mut screen, Touch::Press(effect_cell(Slot::Gate).center()))
+        .unwrap();
+    screens.touch(&mut screen, Touch::Hold).unwrap();
+    assert!(screen.0 != before);
+    screens.show(&mut screen, amps(1)).unwrap();
+    screens.show(&mut screen, amps(0)).unwrap();
+    assert!(screen.0 == before);
 }

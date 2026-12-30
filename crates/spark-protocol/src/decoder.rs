@@ -4,6 +4,7 @@ use core::mem;
 
 use heapless::Vec;
 
+use crate::pitch::Pitch;
 use crate::reader::Reader;
 use crate::tone::{Tone, percent, shorten};
 use crate::{
@@ -116,6 +117,11 @@ impl Decoder {
                 number: reader.byte()?,
                 value: percent(reader.float()?),
             },
+            [0x03, 0x64] => {
+                let note = reader.byte()?;
+                Message::Tuner(Pitch::new(note, reader.float()?))
+            }
+            [0x03, 0x65] => Message::TunerSwitched(reader.bool()?),
             // The second is a Spark 2's reply to a part of a tone.
             [0x04, subcommand] | [0x05, subcommand @ UPLOAD] => Message::Done { subcommand },
             _ => return None,

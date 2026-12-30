@@ -5,7 +5,7 @@ Raspberry Pi Pico 2 W (RP2350 + CYW43439). `no_std` Rust on Embassy, with
 TrouBLE as the BLE host. See [TODO.md](TODO.md) for what's left.
 
 **Status:** ported from an ESP32 version in December 2026. It works with a
-Spark 2, but not yet with a Spark 40.
+Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
 
 ## Rules
 
@@ -18,22 +18,24 @@ Spark 2, but not yet with a Spark 40.
 
 - `crates/spark-protocol/`: the amp's message format. No hardware dependencies, so it
   is tested on the host.
-- `crates/amp-list/`: which amps are nearby, and which is selected. Also tested on the
-  host.
+- `crates/amp-list/`: which amps are nearby, which is selected, and which two have a
+  link: a connection that's kept open. Also tested on the host.
 - `crates/touch-calibration/`: works out the touch calibration from four taps, and its
   stored format. Also tested on the host.
 - `crates/ui/`: what's on the screen, and what tapping it does. `layout.rs` has
-  which button is where. Doesn't touch the hardware, so it's tested on the host,
+  which button is where. `screens.rs` keeps a `Ui` for each link, and those that
+  aren't shown draw on nothing. Doesn't touch the hardware, so it's tested on the host,
   and can be rendered there.
   `symbols/` has a BMP for every model. The user draws these, so don't overwrite
   them. New models need one too, and a line in `symbols.rs`.
-- `src/main.rs`: pin assignments, and the `COMMANDS`, `SAVE`, `SELECTION`, `STATUS`
-  and `TOUCHES` that connect the tasks.
-- `src/commands.rs`: the queue of commands for the amp. Turning a dial further
+- `src/main.rs`: pin assignments, and the `REQUESTS`, `SELECTION`, `STATUS` and
+  `TOUCHES` that connect the tasks.
+- `src/commands.rs`: the queue of commands for the amp on each link. Turning a dial further
   replaces what's still waiting.
 - `src/radio.rs`: brings up the CYW43439 as a BLE controller.
-- `src/ble.rs`: scan, connect to the selected amp, exchange messages, reconnect.
-  It keeps scanning a little while connected, to keep the list up to date.
+- `src/ble.rs`: one task scans and connects, as only one of those is possible at a
+  time, and one for each link exchanges messages. It keeps scanning a little while
+  connected, to keep the list up to date.
 - `src/display.rs`: drives the 480x320 ST7796S over SPI0, and runs the user
   interface on it.
 - `src/touch.rs`: reads the XPT2046 resistive touch controller over SPI1, and
@@ -75,14 +77,15 @@ If the firmware is updated, take it from the pinned Embassy revision.
 ## Hardware
 
 - The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
-  It was chosen during the port and hasn't been checked on real hardware.
+  It was chosen during the port, and works on real hardware.
 - Settings are kept in the last 4 KiB sector of flash, which `memory.x` leaves
   out of the program's space. Only write to it while the radio is off: flash
   writes stop everything else, interrupts included.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
   0 and 1 drive it.
-- Display writes block the executor, for roughly 40 ms per full redraw
-  (calculated from the SPI speed). After startup only the parts that
+- Display writes block the executor. Redrawing everything below the amps took
+  about 300 ms, and switching between two amps takes about 190 ms, as it only draws
+  what differs. `opt-level = 3` hardly helps. After startup only the parts that
   changed are redrawn.
 
 ## Spark protocol
@@ -102,8 +105,8 @@ If the firmware is updated, take it from the pinned Embassy revision.
   - `02 10` gets the hardware preset, and `03 10` is the reply. `03 38` is sent
     when it's changed on the amp. The payload of both is a flag, 1 if the
     settings aren't a stored preset's, and `preset - 1`, or `7F` for none. This
-    comes from the SparkIO and SparkBox projects. We've only seen the
-    replies of a Spark 2 and a Spark 40 on preset 1.
+    comes from the SparkIO and SparkBox projects. It works
+    on a Spark 2 and a Spark 40.
   - `01 38` sets the hardware preset, with payload `00, preset - 1`.
   - `02 01` gets a tone: 1 for the one in use, then 31 zeros. The reply is several
     `03 01`, each with the number of parts, its index, its length and data. See
@@ -124,7 +127,14 @@ If the firmware is updated, take it from the pinned Embassy revision.
     have the same sequence number. On a Spark 40 they count up, or else it's said to
     confirm them without storing anything. We check that it was stored before
     selecting it, as that replaces the settings in use.
+  - `01 65` turns the tuner on or off, with payload `C3` or `C2`. `03 65` is sent
+    when that's done on the amp. While it's on, there's a `03 64` about every 60 ms:
+    the note, with 0 for C, and a float that's 0.5 when in tune, or -1 without a
+    signal. The Kindling project doesn't list this for the Spark 40, so the button
+    disappears if there's no reply.
   - `02 2F` gets the firmware version, and `03 2F` is the reply.
+- Replies take about 80 ms from a Spark 2 and 65 ms from a Spark 40. Being connected
+  to both, and scanning, makes no real difference.
 - Models that the amp's firmware doesn't have may crash it, so `models.rs` has the
   version that each one needs.
 - The messages about tones come from the Flint, 0xSpark40 and SparkBox projects.

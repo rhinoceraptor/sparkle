@@ -1,6 +1,7 @@
-//! Commands on their way from the user interface to the amp.
+//! What the user interface asks of an amp, on its way there.
 
 use core::cell::RefCell;
+use core::num::NonZeroU8;
 
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -10,6 +11,23 @@ use spark_protocol::Command;
 
 const CAPACITY: usize = 8;
 
+/// There's one of these for each connection.
+pub struct Requests {
+    /// These are dropped while the amp isn't connected.
+    pub commands: Commands,
+    /// The preset to store the settings in use as.
+    pub save: Signal<CriticalSectionRawMutex, NonZeroU8>,
+}
+
+impl Requests {
+    pub const fn new() -> Self {
+        Self {
+            commands: Commands::new(),
+            save: Signal::new(),
+        }
+    }
+}
+
 /// A queue, where turning a dial further replaces what's still waiting. That
 /// way the amp doesn't fall behind while a slider is dragged.
 pub struct Commands {
@@ -18,7 +36,7 @@ pub struct Commands {
 }
 
 impl Commands {
-    pub const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             queue: Mutex::new(RefCell::new(Deque::new())),
             added: Signal::new(),

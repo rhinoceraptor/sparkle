@@ -1,6 +1,6 @@
 //! What's on the screen, and what touching it does. There's a bar of amps along
 //! the top. Below it are the presets, the amp model and the effects in use, or a
-//! list of models to choose from, or the dials of one.
+//! list of models to choose from, or the dials of one, or the tuner.
 //!
 //! This doesn't touch the hardware, so it can draw to anything.
 
@@ -8,7 +8,9 @@
 
 mod dials;
 mod layout;
+mod screens;
 mod symbols;
+mod tuner;
 
 use core::num::NonZeroU8;
 
@@ -28,6 +30,8 @@ use tinybmp::Bmp;
 use crate::dials::{Setting, settings};
 pub use crate::layout::SCREEN;
 use crate::layout::{BODY, MESSAGE, MODELS_PER_PAGE, PRESETS};
+pub use crate::screens::{Screens, Update};
+use crate::tuner::Tuner;
 
 const MARGIN: i32 = 4;
 /// Between a symbol and the name below it.
@@ -41,7 +45,7 @@ const TEXT: Rgb565 = Rgb565::WHITE;
 /// Symbols show the button's color where they have this one.
 const TRANSPARENT: Rgb565 = Rgb565::BLACK;
 
-/// Something that happened, which may have to be shown.
+/// Something that happened with an amp, which may have to be shown.
 #[derive(Clone)]
 #[allow(
     clippy::large_enum_variant,
@@ -49,12 +53,7 @@ const TRANSPARENT: Rgb565 = Rgb565::BLACK;
 )]
 pub enum Status {
     Starting,
-    /// The amps nearby, by slot.
-    Amps {
-        names: [Option<AmpName>; SLOTS],
-        selected: Option<usize>,
-    },
-    /// The selected amp is out of reach, or connected to something else.
+    /// The amp is out of reach, or connected to something else.
     Waiting,
     Connecting,
     Connected,
@@ -62,6 +61,8 @@ pub enum Status {
     Received(Message),
     /// The amp did what we asked for.
     Done(Command),
+    /// The amp didn't reply.
+    Failed(Command),
     /// Whether storing the settings in use as a preset worked.
     Saved(bool),
 }
@@ -80,7 +81,7 @@ pub enum Touch {
 /// What a touch asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Connect to the amp in this slot.
+    /// Switch to the amp in this slot.
     SelectAmp(usize),
     Send(Command),
     /// Store the settings in use as this preset.
@@ -110,6 +111,10 @@ enum Button {
     Save,
     /// Goes back to the stored preset.
     Reset,
+    Tuner,
+    /// This is the whole screen, so that nothing else can happen while the amp's
+    /// tuner is on.
+    CloseTuner,
 }
 
 /// What's below the amps.
@@ -127,6 +132,7 @@ enum View {
     Dials {
         slot: Slot,
     },
+    Tuner,
 }
 
 /// What's being touched, and depends on how long for or where it goes.
@@ -147,8 +153,11 @@ enum Save {
     Failed,
 }
 
+/// What's shown for one amp.
 pub struct Ui {
     view: View,
+    /// What it says if there's no amp to control.
+    message: AmpName,
     pressed: Option<Pressed>,
     save: Save,
     /// Whether something changed since the preset was selected or saved, as far
@@ -157,6 +166,12 @@ pub struct Ui {
     preset: Option<NonZeroU8>,
     tone: Option<Tone>,
     firmware: Option<u32>,
+    tuner: Tuner,
+    /// We asked the amp to turn off the tuner. Until it has, there can be some
+    /// more readings.
+    is_closing_tuner: bool,
+    /// Cleared if the amp doesn't react to turning on the tuner.
+    has_tuner: bool,
 }
 
 impl Ui {
@@ -165,12 +180,16 @@ impl Ui {
         clear(display)?;
         let ui = Self {
             view: View::Message,
+            message: AmpName::new(),
             pressed: None,
             save: Save::Idle,
             is_edited: false,
             preset: None,
             tone: None,
             firmware: None,
+            tuner: Tuner::default(),
+            is_closing_tuner: false,
+            has_tuner: true,
         };
         ui.draw_presets(display)?;
         Ok(ui)
@@ -184,16 +203,6 @@ impl Ui {
     ) -> Result<(), D::Error> {
         match status {
             Status::Starting => self.show_message(display, "Starting..."),
-            Status::Amps { names, selected } => {
-                draw_amps(display, &names, selected)?;
-                if selected.is_some() {
-                    Ok(())
-                } else if names.iter().any(Option::is_some) {
-                    self.show_message(display, "Select an amp")
-                } else {
-                    self.show_message(display, "Looking for amps...")
-                }
-            }
             Status::Waiting => {
                 // We don't know what preset the amp will be on.
                 self.show_preset(display, None)?;
@@ -201,11 +210,23 @@ impl Ui {
             }
             Status::Connecting => {
                 self.firmware = None;
+                self.is_closing_tuner = false;
+                self.has_tuner = true;
                 self.show_message(display, "Connecting...")
             }
             Status::Connected => self.show_message(display, "Connected!"),
             Status::Received(message) => self.receive(display, message),
             Status::Done(command) => self.done(display, command),
+            Status::Failed(Command::SwitchTuner(is_on)) => {
+                self.is_closing_tuner = false;
+                self.has_tuner &= !is_on;
+                match self.view {
+                    View::Effects => self.draw_tuner_button(display),
+                    _ => Ok(()),
+                }
+            }
+            // We'll be told what the amp did instead.
+            Status::Failed(_) => Ok(()),
             Status::Saved(is_saved) => {
                 self.save = if is_saved { Save::Idle } else { Save::Failed };
                 self.is_edited &= !is_saved;
@@ -234,6 +255,19 @@ impl Ui {
                 number,
                 value,
             } => self.edit_tone(display, |tone| tone.turn(&model, number, value)),
+            // It may have been on since before we connected.
+            Message::Tuner(pitch) if !self.is_closing_tuner => {
+                self.open_tuner(display)?;
+                let previous = self.tuner;
+                self.tuner.hear(pitch);
+                match self.view {
+                    View::Tuner => self.tuner.redraw(display, &previous),
+                    _ => Ok(()),
+                }
+            }
+            Message::Tuner(_) => Ok(()),
+            Message::TunerSwitched(true) => self.open_tuner(display),
+            Message::TunerSwitched(false) => self.close_tuner(display),
             Message::EffectSwitched { model, is_on } => {
                 self.edit_tone(display, |tone| tone.switch(&model, is_on))
             }
@@ -258,6 +292,12 @@ impl Ui {
             }
             Command::SetReverbType(number) => {
                 self.edit_tone(display, |tone| tone.reverb_type = number)
+            }
+            Command::SwitchTuner(true) if !self.is_closing_tuner => self.open_tuner(display),
+            Command::SwitchTuner(true) => Ok(()),
+            Command::SwitchTuner(false) => {
+                self.is_closing_tuner = false;
+                Ok(())
             }
             // This has been shown already.
             Command::TurnDial { .. }
@@ -349,6 +389,16 @@ impl Ui {
             Button::Slider(row) => {
                 self.pressed = Some(Pressed::Slider(row));
                 return self.slide(display, row, point);
+            }
+            Button::Tuner if self.has_tuner => {
+                self.is_closing_tuner = false;
+                return Ok(Some(Action::Send(Command::SwitchTuner(true))));
+            }
+            Button::Tuner => {}
+            Button::CloseTuner => {
+                self.is_closing_tuner = true;
+                self.close_tuner(display)?;
+                return Ok(Some(Action::Send(Command::SwitchTuner(false))));
             }
             Button::Save => return self.press_save(display),
             Button::Reset => {
@@ -463,6 +513,30 @@ impl Ui {
         self.draw_body(display)
     }
 
+    /// Shows the tuner, unless it's open already. Without a tone, there would be
+    /// nothing to go back to.
+    fn open_tuner<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+    ) -> Result<(), D::Error> {
+        if self.view == View::Tuner || self.tone.is_none() {
+            return Ok(());
+        }
+        self.pressed = None;
+        self.tuner = Tuner::default();
+        self.open(display, View::Tuner)
+    }
+
+    fn close_tuner<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+    ) -> Result<(), D::Error> {
+        if self.view != View::Tuner {
+            return Ok(());
+        }
+        self.open(display, View::Effects)
+    }
+
     /// What can be selected for a slot.
     fn choices(&self, slot: Slot) -> impl Iterator<Item = Choice> {
         let effect = self.tone.as_ref().map(|tone| tone.effect(slot));
@@ -537,11 +611,60 @@ impl Ui {
         self.pressed = None;
         self.save = Save::Idle;
         self.is_edited = false;
+        // The tests check that all of ours fit.
+        self.message = message.try_into().unwrap_or_default();
         self.draw_preset_actions(display)?;
-        if self.view != View::Message {
-            self.open(display, View::Message)?;
+        if self.view == View::Message {
+            self.draw_message(display)
+        } else {
+            self.open(display, View::Message)
         }
-        draw_label(display, MESSAGE, BACKGROUND, &PROFONT_24_POINT, message)
+    }
+
+    fn draw_message<D: DrawTarget<Color = Rgb565>>(&self, display: &mut D) -> Result<(), D::Error> {
+        draw_label(
+            display,
+            MESSAGE,
+            BACKGROUND,
+            &PROFONT_24_POINT,
+            &self.message,
+        )
+    }
+
+    /// Prepares for showing another amp instead. Afterwards this starts from the
+    /// effects again, but the tuner stays open, as it's still on. Returns whether
+    /// something else covered up the effects.
+    fn leave(&mut self) -> bool {
+        self.pressed = None;
+        if self.save == Save::Confirming {
+            self.save = Save::Idle;
+        }
+        if matches!(self.view, View::Models { .. } | View::Dials { .. }) {
+            self.view = View::Effects;
+            return true;
+        }
+        false
+    }
+
+    /// Draws this over another amp, except for the bar with the amps. Redrawing
+    /// everything takes a while, so this keeps what's the same.
+    fn draw_over<D: DrawTarget<Color = Rgb565>>(
+        &self,
+        display: &mut D,
+        previous: &Self,
+        is_covered: bool,
+    ) -> Result<(), D::Error> {
+        self.draw_preset_actions(display)?;
+        if is_covered || (self.view, previous.view) != (View::Effects, View::Effects) {
+            return self.draw_body(display);
+        }
+        if self.preset != previous.preset {
+            self.draw_presets(display)?;
+        }
+        if self.has_tuner != previous.has_tuner {
+            self.draw_tuner_button(display)?;
+        }
+        self.draw_effects(display, previous.tone.as_ref())
     }
 
     fn show_preset<D: DrawTarget<Color = Rgb565>>(
@@ -558,7 +681,7 @@ impl Ui {
         match self.view {
             View::Message | View::Effects => self.draw_presets(display),
             // They're covered up.
-            View::Models { .. } | View::Dials { .. } => Ok(()),
+            View::Models { .. } | View::Dials { .. } | View::Tuner => Ok(()),
         }
     }
 
@@ -592,6 +715,7 @@ impl Ui {
         match (self.view, previous) {
             (View::Effects, Some(previous)) => self.draw_effects(display, Some(&previous)),
             (View::Dials { slot }, Some(previous)) => self.redraw_dials(display, slot, &previous),
+            (View::Tuner, _) => Ok(()),
             (View::Models { .. } | View::Dials { .. }, _) => self.draw_body(display),
             (View::Message | View::Effects, _) => {
                 self.open(display, View::Effects)?;
@@ -604,14 +728,31 @@ impl Ui {
         BODY.into_styled(PrimitiveStyle::with_fill(BACKGROUND))
             .draw(display)?;
         match self.view {
-            View::Message => self.draw_presets(display),
+            View::Message => {
+                self.draw_presets(display)?;
+                self.draw_message(display)
+            }
             View::Effects => {
                 self.draw_presets(display)?;
+                self.draw_tuner_button(display)?;
                 self.draw_effects(display, None)
             }
             View::Models { slot, page } => self.draw_models(display, slot, page),
             View::Dials { slot } => self.draw_dials(display, slot),
+            View::Tuner => self.tuner.draw(display),
         }
+    }
+
+    fn draw_tuner_button<D: DrawTarget<Color = Rgb565>>(
+        &self,
+        display: &mut D,
+    ) -> Result<(), D::Error> {
+        let (color, label) = match self.has_tuner {
+            true => (BUTTON, "Tuner"),
+            false => (BACKGROUND, ""),
+        };
+        let area = layout::TUNER.offset(-MARGIN);
+        draw_label(display, area, color, &PROFONT_14_POINT, label)
     }
 
     fn draw_dials<D: DrawTarget<Color = Rgb565>>(

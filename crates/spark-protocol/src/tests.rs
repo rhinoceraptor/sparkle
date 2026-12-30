@@ -503,3 +503,36 @@ fn matches_replies_to_parts() {
         assert_eq!(decode(&data), [Ok(Message::Done { subcommand: UPLOAD })]);
     }
 }
+
+#[test]
+fn switches_the_tuner_like_the_app() {
+    let on = encode_chunk(1, &Command::SwitchTuner(true));
+    assert_eq!(on, capture("f0 01 01 42 01 65 01 43 f7"));
+    let off = encode_chunk(2, &Command::SwitchTuner(false));
+    assert_eq!(off, capture("f0 01 02 43 01 65 01 42 f7"));
+    let done = decode(&capture("f0 01 01 00 04 65 f7")).remove(0).unwrap();
+    assert!(Command::SwitchTuner(true).is_answered_by(&done));
+}
+
+#[test]
+fn decodes_the_tuner() {
+    let data = capture(include_str!("../testdata/spark-2-tuner.hex"));
+    let messages = decode(&data);
+    let pitches: Vec<_> = messages
+        .iter()
+        .map(|message| match message {
+            Ok(Message::Tuner(pitch)) => *pitch,
+            _ => panic!("{message:?}"),
+        })
+        .collect();
+    // Nobody was playing yet.
+    assert!(pitches[..11].iter().all(Option::is_none));
+    // Then there's a D that's a little high, and a G.
+    let d = Some(Pitch { note: 2, cents: 13 });
+    let g = Some(Pitch { note: 7, cents: 4 });
+    assert!(pitches.contains(&d) && pitches.contains(&g), "{pitches:?}");
+    assert!(pitches[11..].iter().all(Option::is_some));
+
+    let switched = decode(&chunk([0x03, 0x65], &[0xC3]));
+    assert_eq!(switched, [Ok(Message::TunerSwitched(true))]);
+}

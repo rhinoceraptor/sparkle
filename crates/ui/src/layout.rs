@@ -53,9 +53,18 @@ const MAIN: Rectangle = Rectangle::new(
     ),
 );
 
-const NAME_HEIGHT: u32 = 32;
+const NAME_HEIGHT: u32 = 36;
+const TUNER_WIDTH: u32 = 80;
 /// The name of the tone.
-pub const NAME: Rectangle = Rectangle::new(MAIN.top_left, Size::new(MAIN.size.width, NAME_HEIGHT));
+pub const NAME: Rectangle = Rectangle::new(
+    MAIN.top_left,
+    Size::new(MAIN.size.width - TUNER_WIDTH, NAME_HEIGHT),
+);
+/// The button for the tuner, next to that.
+pub const TUNER: Rectangle = Rectangle::new(
+    Point::new((SCREEN.width - TUNER_WIDTH) as i32, MAIN.top_left.y),
+    Size::new(TUNER_WIDTH, NAME_HEIGHT),
+);
 /// The amp model.
 const AMP_MODEL: Rectangle = Rectangle::new(
     Point::new(MAIN.top_left.x, MAIN.top_left.y + NAME_HEIGHT as i32),
@@ -98,6 +107,9 @@ const STEP_WIDTH: u32 = MODEL_CELL.height;
 
 /// What was touched. `dials` is how many there are, if that's what we're showing.
 pub fn button_at(view: View, dials: usize, point: Point) -> Option<Button> {
+    if view == View::Tuner {
+        return Some(Button::CloseTuner);
+    }
     if let Some(slot) = (0..SLOTS).find(|&slot| amp_cell(slot).contains(point)) {
         return Some(Button::Amp(slot));
     }
@@ -120,13 +132,16 @@ pub fn button_at(view: View, dials: usize, point: Point) -> Option<Button> {
             let back = || navigation_at(point).filter(|&button| button == Button::Back);
             return dial.or_else(back);
         }
-        View::Message | View::Effects => {}
+        View::Message | View::Effects | View::Tuner => {}
     }
     if let Some(index) = (0..PRESETS.len()).find(|&index| preset_cell(index).contains(point)) {
         return NonZeroU8::new(index as u8 + 1).map(Button::Preset);
     }
     if view != View::Effects {
         return None;
+    }
+    if TUNER.contains(point) {
+        return Some(Button::Tuner);
     }
     Slot::ALL
         .into_iter()

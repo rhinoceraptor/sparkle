@@ -1,7 +1,6 @@
 //! Drives the 480x320 ST7796S display, and runs the user interface on it.
 
-use core::num::NonZeroU8;
-
+use amp_list::LINKS;
 use defmt::{unwrap, warn};
 use embassy_futures::select::{Either, select};
 use embassy_rp::Peri;
@@ -20,9 +19,9 @@ use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
 use static_cell::StaticCell;
-use ui::{Action, Status, Touch, Ui};
+use ui::{Action, Screens, Touch, Update};
 
-use crate::commands::Commands;
+use crate::commands::Requests;
 
 const FREQUENCY: u32 = 62_500_000;
 
@@ -74,30 +73,31 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
 #[embassy_executor::task]
 pub async fn run(
     mut display: Display,
-    status: Receiver<'static, CriticalSectionRawMutex, Status, 4>,
+    updates: Receiver<'static, CriticalSectionRawMutex, Update, 4>,
     touches: Receiver<'static, CriticalSectionRawMutex, Touch, 4>,
-    commands: &'static Commands,
-    save: &'static Signal<CriticalSectionRawMutex, NonZeroU8>,
+    requests: &'static [Requests; LINKS],
     selection: &'static Signal<CriticalSectionRawMutex, usize>,
 ) -> ! {
-    let mut ui = Ui::new(&mut display).unwrap();
+    let mut screens = Screens::new(&mut display).unwrap();
     loop {
-        let touch = match select(status.receive(), touches.receive()).await {
-            Either::First(status) => {
-                ui.show(&mut display, status).unwrap();
+        let touch = match select(updates.receive(), touches.receive()).await {
+            Either::First(update) => {
+                screens.show(&mut display, update).unwrap();
                 continue;
             }
             Either::Second(touch) => touch,
         };
-        match ui.touch(&mut display, touch).unwrap() {
-            Some(Action::SelectAmp(slot)) => selection.signal(slot),
-            Some(Action::Send(command)) => {
-                if commands.push(command).is_err() {
+        let Some((link, action)) = screens.touch(&mut display, touch).unwrap() else {
+            continue;
+        };
+        match action {
+            Action::SelectAmp(slot) => selection.signal(slot),
+            Action::Send(command) => {
+                if requests[link].commands.push(command).is_err() {
                     warn!("Too many commands are waiting, ignoring this one");
                 }
             }
-            Some(Action::Save(preset)) => save.signal(preset),
-            None => {}
+            Action::Save(preset) => requests[link].save.signal(preset),
         }
     }
 }

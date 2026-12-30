@@ -6,6 +6,7 @@ MIT license:
   Copyright (c) 2026 TominoCZ
 - `spark-2-upload.hex`: what the app sent to store a tone, from the same project,
   `tests/Flint.Core.Tests/Captures/preset-upload.txt`.
+- `spark-2-tuner.hex`: what the tuner sent, from `tuner.txt` in the same place.
 - `spark-40-tone.hex`: from <https://github.com/averagenative/0xSpark40>,
   `tests/data/current.hex`. Copyright (c) 2026 Dan Michael
 

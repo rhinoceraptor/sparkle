@@ -4,13 +4,17 @@ A Bluetooth controller for Positive Grid Spark guitar amps, on the Raspberry Pi
 Pico 2 W, with a touch screen:
 
 - The bar along the top lists the amps nearby, up to four. It connects to the
-  first one it finds. Tap another to switch to it. Amps that disappear are
-  removed. If the selected amp comes back, it reconnects to it.
+  first two it finds, and shows the first. Tap another to switch to it. It stays
+  connected to the last two you used, so going back and forth is quick, but other
+  apps can't connect to those. Amps that disappear are removed. If one of the two
+  comes back, it reconnects to it.
 - The buttons on the left switch between the amp's four presets, and show which
   one it's on.
 - The rest shows the preset's name, the amp model, and the effects along the
   bottom. Press one briefly to turn it on or off, or for longer to choose
   another.
+- "Tuner" turns on the amp's tuner, and shows the note and how far off it is. Touch
+  anywhere to close it. It also opens and closes along with the amp's own tuner.
 - "Dials", below that list, has the dials of what's in use. Drag a slider, or use
   the buttons on either end for small steps. The noise gate has no list, so
   holding it opens its dials.
@@ -18,7 +22,8 @@ Pico 2 W, with a touch screen:
   highlighted once something has changed. Press it twice to replace the stored
   preset. "Reset" goes back to it.
 
-It works with a Spark 2. The Spark 40 doesn't work yet.
+It works with a Spark 2 and a Spark 40. Storing presets hasn't been confirmed on
+either yet.
 
 ## Wiring
 
@@ -51,6 +56,9 @@ Before connecting it, check your module's documentation:
 
 The SD card pins aren't used. GP23, GP24, GP25 and GP29 belong to the Pico's
 wireless chip.
+
+Raspberry pi pico pinout:
+https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html
 
 ## Building and flashing
 

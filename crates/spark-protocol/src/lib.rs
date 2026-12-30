@@ -9,6 +9,7 @@
 
 mod decoder;
 pub mod models;
+mod pitch;
 mod reader;
 mod tone;
 mod upload;
@@ -18,6 +19,7 @@ use core::num::NonZeroU8;
 use heapless::{String, Vec};
 
 pub use crate::decoder::{Decoder, Unknown};
+pub use crate::pitch::Pitch;
 pub use crate::tone::{Effect, ModelId, Tone, ToneName};
 pub use crate::upload::Upload;
 
@@ -89,6 +91,8 @@ pub enum Command {
     },
     /// See [`Tone::reverb_type`]. The amp doesn't reply to this.
     SetReverbType(u8),
+    /// Turn the tuner on or off. The Spark 40 may not have this.
+    SwitchTuner(bool),
 }
 
 /// A message from the amp to us.
@@ -120,6 +124,11 @@ pub enum Message {
         from: ModelId,
         to: ModelId,
     },
+    /// What the tuner hears, or `None` if there's no signal. While the tuner is
+    /// on, there are about 16 of these per second.
+    Tuner(Option<Pitch>),
+    /// The tuner was turned on or off on the amp.
+    TunerSwitched(bool),
     /// The amp did what a command with this subcommand asked for.
     Done {
         subcommand: u8,
@@ -137,6 +146,7 @@ impl Command {
             Self::SwitchEffect { .. } => [0x01, 0x15],
             Self::ReplaceModel { .. } => [0x01, 0x06],
             Self::TurnDial { .. } | Self::SetReverbType(_) => [0x01, 0x04],
+            Self::SwitchTuner(_) => [0x01, 0x65],
         }
     }
 
@@ -151,7 +161,7 @@ impl Command {
             // Spark LIVE has another.
             Self::SwitchEffect { model, is_on } => {
                 extend_string(&mut payload, model);
-                extend(&mut payload, &[if *is_on { 0xC3 } else { 0xC2 }, 0]);
+                extend(&mut payload, &[encode_bool(*is_on), 0]);
             }
             Self::ReplaceModel { from, to } => {
                 extend_string(&mut payload, from);
@@ -163,6 +173,7 @@ impl Command {
                 number,
                 value,
             } => extend_parameter(&mut payload, model, *number, f32::from(*value) / 100.0),
+            Self::SwitchTuner(is_on) => extend(&mut payload, &[encode_bool(*is_on)]),
             Self::SetReverbType(number) => {
                 let value = f32::from(*number) / 10.0;
                 let parameter = tone::REVERB_TYPE_PARAMETER;
@@ -269,6 +280,10 @@ fn extend_string(payload: &mut Payload, string: &str) {
     let len = string.len() as u8;
     extend(payload, &[len, 0xA0 | len]);
     extend(payload, string.as_bytes());
+}
+
+fn encode_bool(value: bool) -> u8 {
+    if value { 0xC3 } else { 0xC2 }
 }
 
 fn extend_get_tone(payload: &mut Payload, which: [u8; 2]) {
