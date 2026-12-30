@@ -81,7 +81,19 @@ impl Tester {
     }
 
     fn touch(&mut self, touch: Touch) -> Option<Action> {
-        self.ui.touch(&mut self.screen, touch).unwrap()
+        self.input(Input::Touch(touch))
+    }
+
+    fn input(&mut self, input: Input) -> Option<Action> {
+        self.ui.input(&mut self.screen, input).unwrap()
+    }
+
+    fn pedal(&mut self, pedal: Pedal) -> Option<Action> {
+        self.input(Input::Pedal(pedal))
+    }
+
+    fn knob(&mut self, knob: Knob) -> Option<Action> {
+        self.input(Input::Knob(knob))
     }
 
     /// Touches a button briefly.
@@ -843,8 +855,8 @@ fn touches_are_for_the_amp_thats_shown() {
     let (mut screen, mut screens) = two_amps();
     let toggle = |screens: &mut Screens, screen: &mut Screen| {
         let press = Touch::Press(effect_cell(Slot::Drive).center());
-        assert_eq!(screens.touch(screen, press).unwrap(), None);
-        screens.touch(screen, Touch::Release).unwrap()
+        assert_eq!(screens.input(screen, Input::Touch(press)).unwrap(), None);
+        screens.input(screen, Input::Touch(Touch::Release)).unwrap()
     };
     let action = || Action::Send(switch("Booster", false));
     assert_eq!(toggle(&mut screens, &mut screen), Some((0, action())));
@@ -868,12 +880,233 @@ fn switching_to_a_missing_amp_shows_the_message() {
 fn switching_closes_the_dials() {
     let (mut screen, mut screens) = two_amps();
     let before = screen.0.clone();
-    screens
-        .touch(&mut screen, Touch::Press(effect_cell(Slot::Gate).center()))
-        .unwrap();
-    screens.touch(&mut screen, Touch::Hold).unwrap();
+    let press = Touch::Press(effect_cell(Slot::Gate).center());
+    for touch in [press, Touch::Hold] {
+        screens.input(&mut screen, Input::Touch(touch)).unwrap();
+    }
     assert!(screen.0 != before);
     screens.show(&mut screen, amps(1)).unwrap();
     screens.show(&mut screen, amps(0)).unwrap();
     assert!(screen.0 == before);
+}
+
+const LEFT: Knob = Knob::Turn {
+    is_right: false,
+    is_fast: false,
+};
+const RIGHT: Knob = Knob::Turn {
+    is_right: true,
+    is_fast: false,
+};
+
+fn select_preset(preset: u8) -> Option<Action> {
+    let preset = NonZeroU8::new(preset).unwrap();
+    Some(Action::Send(Command::SetHardwarePreset(preset)))
+}
+
+#[test]
+fn pedals_switch_effects_in_every_view() {
+    let expected = [
+        switch("bias.noisegate", false),
+        switch("Compressor", true),
+        switch("Booster", false),
+        switch("GuitarEQ6", false),
+        switch("DelayRe201", true),
+        switch("bias.reverb", true),
+    ];
+    assert_eq!(expected.len(), PEDALS);
+    for open in [
+        |_: &mut Tester| {},
+        |tester: &mut Tester| tester.hold(Slot::Drive),
+        |tester: &mut Tester| tester.open_dials(Slot::Drive),
+    ] {
+        let mut tester = Tester::connected();
+        open(&mut tester);
+        let view = tester.ui.view;
+        for (number, command) in expected.iter().enumerate() {
+            let action = tester.pedal(Pedal::Short(number));
+            assert_eq!(action, Some(Action::Send(command.clone())));
+            tester.show(Status::Done(command.clone()));
+        }
+        assert_eq!(tester.ui.view, view);
+        assert_eq!(tester.screen.0, tester.redraw());
+    }
+    assert_eq!(Tester::connected().pedal(Pedal::Short(PEDALS)), None);
+}
+
+#[test]
+fn holding_pedals_selects_presets_and_the_tuner() {
+    let mut tester = Tester::connected();
+    for number in 0..4 {
+        let action = tester.pedal(Pedal::Long(number));
+        assert_eq!(action, select_preset(number as u8 + 1));
+    }
+    let on = Command::SwitchTuner(true);
+    let action = tester.pedal(Pedal::Long(5));
+    assert_eq!(action, Some(Action::Send(on.clone())));
+    tester.show(Status::Done(on));
+    assert_eq!(tester.ui.view, View::Tuner);
+}
+
+#[test]
+fn pedals_need_an_amp() {
+    let mut tester = Tester::new();
+    for number in 0..PEDALS {
+        assert_eq!(tester.pedal(Pedal::Short(number)), None);
+    }
+    assert_eq!(tester.pedal(Pedal::Long(5)), None);
+    for knob in [LEFT, RIGHT, Knob::Press, Knob::Hold] {
+        assert_eq!(tester.knob(knob), None);
+    }
+    assert_eq!(tester.ui.view, View::Message);
+}
+
+#[test]
+fn anything_closes_the_tuner() {
+    let pedals = (0..PEDALS).flat_map(|number| [Pedal::Short(number), Pedal::Long(number)]);
+    let knobs = [LEFT, RIGHT, Knob::Press, Knob::Hold];
+    let inputs = pedals.map(Input::Pedal).chain(knobs.map(Input::Knob));
+    for input in inputs {
+        let (mut screen, mut screens) = two_amps();
+        let on = Status::Received(Message::TunerSwitched(true));
+        screens.show(&mut screen, Update::Link(0, on)).unwrap();
+        let action = screens.input(&mut screen, input).unwrap();
+        let off = Action::Send(Command::SwitchTuner(false));
+        assert_eq!(action, Some((0, off)), "{input:?}");
+        assert_eq!(screens.amps[0].view, View::Effects);
+    }
+}
+
+#[test]
+fn pedals_cancel_saving() {
+    let mut tester = Tester::connected();
+    tester.show(Status::Done(switch("Booster", false)));
+    tester.tap(action_cell(Button::Save));
+    assert_eq!(tester.ui.save, Save::Confirming);
+    tester.pedal(Pedal::Short(0));
+    assert_eq!(tester.ui.save, Save::Idle);
+    assert_eq!(tester.screen.0, tester.redraw());
+}
+
+#[test]
+fn a_pedal_goes_to_the_next_amp() {
+    let next = |nearby: [bool; SLOTS], selected| {
+        let mut screen = Screen(Vec::from([Rgb565::RED; 480 * 320]));
+        let mut screens = Screens::new(&mut screen).unwrap();
+        let update = Update::Amps {
+            names: nearby.map(|is_nearby| is_nearby.then(|| "Spark".try_into().unwrap())),
+            selected,
+            link: 0,
+        };
+        screens.show(&mut screen, update).unwrap();
+        let action = screens.input(&mut screen, Input::Pedal(NEXT_AMP));
+        match action.unwrap() {
+            Some((_, Action::SelectAmp(slot))) => Some(slot),
+            None => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(next([false; SLOTS], None), None);
+    assert_eq!(next([true, false, false, false], Some(0)), None);
+    assert_eq!(next([true, true, false, false], Some(0)), Some(1));
+    assert_eq!(next([true, true, false, false], Some(1)), Some(0));
+    assert_eq!(next([true, false, true, true], Some(0)), Some(2));
+    assert_eq!(next([true, false, true, true], Some(3)), Some(0));
+    assert_eq!(next([false, true, false, false], None), Some(1));
+}
+
+#[test]
+fn the_knob_selects_an_effect() {
+    let mut tester = Tester::connected();
+    let before = tester.screen.0.clone();
+    assert_eq!(tester.knob(RIGHT), None);
+    assert_eq!(tester.ui.outlined, Some(Slot::Amp));
+    assert!(tester.screen.0 != before);
+    for (knob, last) in [(RIGHT, Slot::Reverb), (LEFT, Slot::Gate)] {
+        for _ in 0..Slot::ALL.len() {
+            tester.knob(knob);
+            assert_eq!(tester.screen.0, tester.redraw());
+        }
+        assert_eq!(tester.ui.outlined, Some(last));
+    }
+    // Drawing the effect keeps the outline.
+    tester.show(Status::Done(switch("bias.noisegate", false)));
+    assert_eq!(tester.screen.0, tester.redraw());
+    tester.knob(Knob::Press);
+    assert_eq!(tester.ui.view, View::Dials { slot: Slot::Gate });
+    tester.knob(Knob::Hold);
+    assert_eq!(tester.ui.view, View::Effects);
+    assert_eq!(tester.ui.outlined, Some(Slot::Gate));
+}
+
+#[test]
+fn the_knob_turns_dials() {
+    let mut tester = Tester::connected();
+    tester.open_dials(Slot::Amp);
+    assert_eq!(tester.knob(RIGHT), turn("GK800", 0, 56));
+    assert_eq!(tester.knob(LEFT), turn("GK800", 0, 55));
+    for (is_right, end) in [(true, 100), (false, 0)] {
+        let is_fast = true;
+        let knob = Knob::Turn { is_right, is_fast };
+        while tester.knob(knob).is_some() {}
+        assert_eq!(tester.ui.settings(Slot::Amp).next().unwrap().value, end);
+        assert_eq!(tester.screen.0, tester.redraw());
+    }
+    assert_eq!(tester.knob(Knob::Press), None);
+    assert_eq!(tester.screen.0, tester.redraw());
+    assert_eq!(tester.knob(RIGHT), turn("GK800", 1, 22));
+    // After the last comes the first.
+    for _ in 0..4 {
+        tester.knob(Knob::Press);
+    }
+    assert_eq!(tester.knob(RIGHT), turn("GK800", 0, 1));
+    // Touching a dial selects it too.
+    tester.tap(dial_cells(3, 5).increase);
+    assert_eq!(tester.screen.0, tester.redraw());
+    assert_eq!(tester.knob(RIGHT), turn("GK800", 3, 27));
+}
+
+#[test]
+fn the_knob_turns_switches_on_to_the_right() {
+    let mut tester = Tester::connected();
+    tester.open_dials(Slot::Delay);
+    tester.tap(dial_cells(4, 5).all());
+    assert_eq!(tester.knob(RIGHT), None);
+    assert_eq!(tester.knob(LEFT), turn("DelayRe201", 4, 0));
+    assert_eq!(tester.knob(LEFT), None);
+    assert_eq!(tester.knob(RIGHT), turn("DelayRe201", 4, 100));
+    assert_eq!(tester.screen.0, tester.redraw());
+}
+
+#[test]
+fn the_knob_turns_pages() {
+    let mut tester = Tester::connected();
+    let slot = Slot::Amp;
+    tester.hold(slot);
+    for (knob, page) in [(RIGHT, 2), (RIGHT, 2), (LEFT, 1), (LEFT, 0), (LEFT, 0)] {
+        tester.knob(knob);
+        assert_eq!(tester.ui.view, View::Models { slot, page });
+    }
+    tester.knob(Knob::Press);
+    assert_eq!(tester.ui.view, View::Dials { slot });
+    tester.knob(Knob::Hold);
+    tester.hold(slot);
+    tester.knob(Knob::Hold);
+    assert_eq!(tester.ui.view, View::Effects);
+    assert_eq!(tester.screen.0, tester.redraw());
+}
+
+#[test]
+fn switching_amps_moves_the_outline() {
+    let (mut screen, mut screens) = two_amps();
+    let first = screen.0.clone();
+    screens.show(&mut screen, amps(1)).unwrap();
+    let second = screen.0.clone();
+    screens.input(&mut screen, Input::Knob(RIGHT)).unwrap();
+    let outlined = screen.0.clone();
+    assert!(outlined != second);
+    screens.show(&mut screen, amps(0)).unwrap();
+    assert!(screen.0 == first);
+    screens.show(&mut screen, amps(1)).unwrap();
+    assert!(screen.0 == outlined);
 }

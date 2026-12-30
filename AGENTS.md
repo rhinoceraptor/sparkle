@@ -22,14 +22,15 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
   link: a connection that's kept open. Also tested on the host.
 - `crates/touch-calibration/`: works out the touch calibration from four taps, and its
   stored format. Also tested on the host.
-- `crates/ui/`: what's on the screen, and what tapping it does. `layout.rs` has
+- `crates/ui/`: what's on the screen, and what tapping it, the footswitches and the
+  knob do. `layout.rs` has
   which button is where. `screens.rs` keeps a `Ui` for each link, and those that
   aren't shown draw on nothing. Doesn't touch the hardware, so it's tested on the host,
   and can be rendered there.
   `symbols/` has a BMP for every model. The user draws these, so don't overwrite
   them. New models need one too, and a line in `symbols.rs`.
 - `src/main.rs`: pin assignments, and the `REQUESTS`, `SELECTION`, `STATUS` and
-  `TOUCHES` that connect the tasks.
+  `INPUTS` that connect the tasks. Also binds the interrupt that all GPIO pins share.
 - `src/commands.rs`: the queue of commands for the amp on each link. Turning a dial further
   replaces what's still waiting.
 - `src/radio.rs`: brings up the CYW43439 as a BLE controller.
@@ -41,6 +42,8 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
 - `src/touch.rs`: reads the XPT2046 resistive touch controller over SPI1, and
   passes on touches. Also runs the calibration, on
   the first start or if the screen is held during startup.
+- `src/controls.rs`: reads the footswitches and the knob, and tells short presses
+  from long ones.
 - `src/storage.rs`: keeps the calibration in flash.
 - `cyw43-firmware/`: embedded at compile time. Keep it in git (flakes only see
   tracked files), along with its licence.
@@ -77,12 +80,13 @@ If the firmware is updated, take it from the pinned Embassy revision.
 ## Hardware
 
 - The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
-  It was chosen during the port, and works on real hardware.
+  It was chosen during the port, and works on real hardware, except that the
+  footswitches and the knob haven't been tried yet.
 - Settings are kept in the last 4 KiB sector of flash, which `memory.x` leaves
   out of the program's space. Only write to it while the radio is off: flash
   writes stop everything else, interrupts included.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
-  0 and 1 drive it.
+  0 and 1 drive it. PIO1 follows the knob, whose CLK and DT need consecutive pins.
 - Display writes block the executor. Redrawing everything below the amps took
   about 300 ms, and switching between two amps takes about 190 ms, as it only draws
   what differs. `opt-level = 3` hardly helps. After startup only the parts that

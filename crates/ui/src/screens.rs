@@ -9,7 +9,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::Rectangle;
 use spark_protocol::AmpName;
 
-use crate::{Action, SCREEN, Status, Touch, Ui, draw_amps};
+use crate::{Action, Input, NEXT_AMP, SCREEN, Status, Ui, draw_amps};
 
 /// Something that happened, which may have to be shown.
 #[derive(Clone)]
@@ -34,6 +34,10 @@ pub struct Screens {
     pub(crate) amps: [Ui; LINKS],
     /// The link of the amp that's on the screen.
     shown: usize,
+    /// Which slots have an amp that's nearby.
+    nearby: [bool; SLOTS],
+    /// The slot of the selected one, if it's nearby.
+    selected: Option<usize>,
 }
 
 impl Screens {
@@ -45,7 +49,12 @@ impl Screens {
         };
         let mut amps = core::array::from_fn(|_| hidden());
         amps[0] = Ui::new(display)?;
-        Ok(Self { amps, shown: 0 })
+        Ok(Self {
+            amps,
+            shown: 0,
+            nearby: [false; SLOTS],
+            selected: None,
+        })
     }
 
     pub fn show<D: DrawTarget<Color = Rgb565>>(
@@ -66,6 +75,8 @@ impl Screens {
                 selected,
                 link,
             } => {
+                self.nearby = names.each_ref().map(Option::is_some);
+                self.selected = selected;
                 draw_amps(display, &names, selected)?;
                 if link != self.shown {
                     let is_covered = self.amps[self.shown].leave();
@@ -83,14 +94,29 @@ impl Screens {
         }
     }
 
-    /// Returns what the touch asks for, and the link of the amp that it's for.
-    pub fn touch<D: DrawTarget<Color = Rgb565>>(
+    /// Returns what the input asks for, and the link of the amp that it's for.
+    pub fn input<D: DrawTarget<Color = Rgb565>>(
         &mut self,
         display: &mut D,
-        touch: Touch,
+        input: Input,
     ) -> Result<Option<(usize, Action)>, D::Error> {
-        let action = self.amps[self.shown].touch(display, touch)?;
+        let shown = &mut self.amps[self.shown];
+        let mut action = shown.input(display, input)?;
+        // While the tuner is on, this only closes it.
+        if input == Input::Pedal(NEXT_AMP) && action.is_none() {
+            action = self.next_amp().map(Action::SelectAmp);
+        }
         Ok(action.map(|action| (self.shown, action)))
+    }
+
+    /// The slot of the next amp that's nearby, if there's another one. After the
+    /// last comes the first.
+    fn next_amp(&self) -> Option<usize> {
+        let after = self.selected.map_or(0, |selected| selected + 1);
+        (after..after + SLOTS)
+            .map(|slot| slot % SLOTS)
+            .find(|&slot| self.nearby[slot])
+            .filter(|&slot| self.selected != Some(slot))
     }
 }
 

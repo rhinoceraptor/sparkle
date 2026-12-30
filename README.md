@@ -1,7 +1,7 @@
 # sparkle
 
 A Bluetooth controller for Positive Grid Spark guitar amps, on the Raspberry Pi
-Pico 2 W, with a touch screen:
+Pico 2 W, with a touch screen, footswitches and a knob:
 
 - The bar along the top lists the amps nearby, up to four. It connects to the
   first two it finds, and shows the first. Tap another to switch to it. It stays
@@ -22,8 +22,32 @@ Pico 2 W, with a touch screen:
   the top right while something differs from it. Press it twice to replace the
   stored preset. "Reset" goes back to it.
 
+The footswitches are for the amp that's on the screen:
+
+| Switch | Short press          | Long press |
+| ------ | -------------------- | ---------- |
+| 1      | Gate on or off       | Preset 1   |
+| 2      | Compressor on or off | Preset 2   |
+| 3      | Drive on or off      | Preset 3   |
+| 4      | Modulation on or off | Preset 4   |
+| 5      | Delay on or off      | Next amp   |
+| 6      | Reverb on or off     | Tuner on   |
+
+A long press is half a second, and acts without waiting for you to let go. While
+the tuner is on, any footswitch, the knob or a touch turns it off, and does nothing
+else. Selecting the preset that's in use goes back to how it's stored.
+
+The knob depends on what's on the screen:
+
+- **Effects:** turn it to outline the amp model or an effect, and press it to open
+  its dials.
+- **Dials:** turn it to change the outlined dial, faster for larger steps. Press it
+  for the next dial, or hold it to go back.
+- **List of models:** turn it to change the page, press it to open the dials, or
+  hold it to go back.
+
 It works with a Spark 2 and a Spark 40. Storing presets hasn't been confirmed on
-either yet.
+either yet, and neither have the footswitches and the knob.
 
 ## Wiring
 
@@ -53,6 +77,36 @@ Before connecting it, check your module's documentation:
   must stay at 3.3V either way.
 - **LED:** GP22 can only drive this directly if the module has a transistor for
   the backlight. If it doesn't, the LEDs draw too much current for the pin.
+
+The footswitches have to be momentary and normally open: connected only while
+they're pressed. Each goes between its pin and ground, without a resistor. They can
+share a ground wire.
+
+| Footswitch | Pico | Pin |
+| ---------- | ---- | --- |
+| 1          | GP2  | 4   |
+| 2          | GP3  | 5   |
+| 3          | GP4  | 6   |
+| 4          | GP5  | 7   |
+| 5          | GP6  | 9   |
+| 6          | GP7  | 10  |
+| All        | GND  | 8   |
+
+The knob is a rotary encoder module, such as the KY-040:
+
+| Knob       | Pico     | Pin | Purpose  |
+| ---------- | -------- | --- | -------- |
+| CLK        | GP8      | 11  | Turning  |
+| DT (or DR) | GP9      | 12  | Turning  |
+| SW         | GP15     | 20  | Pressing |
+| +          | 3V3(OUT) | 36  | Power    |
+| GND        | GND      | 13  | Ground   |
+
+- **+:** never connect this to 5V, even if the display needs that. The module would
+  put 5V on the signal pins, which could damage the Pico.
+- If it turns the wrong way, swap CLK and DT.
+- If footswitches act by themselves, long wires may be picking up noise. Add a
+  100 nF capacitor between the pin and ground, close to the Pico.
 
 The SD card pins aren't used. GP23, GP24, GP25 and GP29 belong to the Pico's
 wireless chip.

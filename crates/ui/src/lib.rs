@@ -1,4 +1,4 @@
-//! What's on the screen, and what touching it does. There's a bar of amps along
+//! What's on the screen, and what touching it, the footswitches and the knob do. There's a bar of amps along
 //! the top. Below it are the presets, the amp model and the effects in use, or a
 //! list of models to choose from, or the dials of one, or the tuner.
 //!
@@ -18,7 +18,9 @@ use amp_list::SLOTS;
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{Line, PrimitiveStyle, Rectangle};
+use embedded_graphics::primitives::{
+    Line, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, StrokeAlignment,
+};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use profont::{
     PROFONT_9_POINT, PROFONT_12_POINT, PROFONT_14_POINT, PROFONT_18_POINT, PROFONT_24_POINT,
@@ -29,11 +31,14 @@ use tinybmp::Bmp;
 
 use crate::dials::{Setting, settings};
 pub use crate::layout::SCREEN;
-use crate::layout::{BODY, MESSAGE, MODELS_PER_PAGE, PRESETS};
+use crate::layout::{BODY, EFFECTS, MESSAGE, MODELS_PER_PAGE, PRESETS};
 pub use crate::screens::{Screens, Update};
 use crate::tuner::Tuner;
 
 const MARGIN: i32 = 4;
+/// The outline is in the margin, so drawing a button doesn't affect it.
+const OUTLINE_MARGIN: i32 = 2;
+const OUTLINE_WIDTH: u32 = 2;
 /// Between a symbol and the name below it.
 const SYMBOL_GAP: i32 = 4;
 const TARGET_ARM: i32 = 15;
@@ -67,6 +72,43 @@ pub enum Status {
     Saved(bool),
 }
 
+/// Something that the user did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    Touch(Touch),
+    Pedal(Pedal),
+    Knob(Knob),
+}
+
+/// How many footswitches there are: one for each effect.
+pub const PEDALS: usize = EFFECTS.len();
+/// Holding the first ones selects a preset. These are what the others do.
+const NEXT_AMP: Pedal = Pedal::Long(4);
+const TUNER: Pedal = Pedal::Long(5);
+
+/// What a foot does to a footswitch, which are numbered from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pedal {
+    /// It was pressed briefly, and let go.
+    Short(usize),
+    /// It has been held for a while. Letting go does nothing more.
+    Long(usize),
+}
+
+/// What a hand does to the knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Knob {
+    /// It was turned by one click.
+    Turn { is_right: bool, is_fast: bool },
+    /// It was pushed in briefly.
+    Press,
+    /// It has been held for a while. Letting go does nothing more.
+    Hold,
+}
+
+/// How far each click turns a dial if the knob is turned fast, in percent.
+const FAST_STEP: u8 = 5;
+
 /// What a finger does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
@@ -78,7 +120,7 @@ pub enum Touch {
     Release,
 }
 
-/// What a touch asks for.
+/// What an input asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     /// Switch to the amp in this slot.
@@ -159,6 +201,10 @@ pub struct Ui {
     /// What it says if there's no amp to control.
     message: AmpName,
     pressed: Option<Pressed>,
+    /// What the knob has selected, once it's been used.
+    outlined: Option<Slot>,
+    /// The row of the dial that the knob turns.
+    dial: usize,
     save: Save,
     preset: Option<NonZeroU8>,
     tone: Option<Tone>,
@@ -184,6 +230,8 @@ impl Ui {
             view: View::Message,
             message: AmpName::new(),
             pressed: None,
+            outlined: None,
+            dial: 0,
             save: Save::Idle,
             preset: None,
             tone: None,
@@ -320,9 +368,152 @@ impl Ui {
         }
     }
 
-    /// Handles a touch. Changes to the amp are only shown once it has made them,
+    /// Handles an input. Changes to the amp are only shown once it has made them,
     /// except for dials, as it doesn't confirm those.
-    pub fn touch<D: DrawTarget<Color = Rgb565>>(
+    pub fn input<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        input: Input,
+    ) -> Result<Option<Action>, D::Error> {
+        match input {
+            Input::Touch(touch) => self.touch(display, touch),
+            _ if self.view == View::Tuner => self.press(display, Button::CloseTuner, Point::zero()),
+            Input::Pedal(pedal) => {
+                self.cancel_save(display)?;
+                self.step_on(display, pedal)
+            }
+            Input::Knob(knob) => {
+                self.cancel_save(display)?;
+                self.use_knob(display, knob)
+            }
+        }
+    }
+
+    /// `Screens` takes care of switching to another amp.
+    fn step_on<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        pedal: Pedal,
+    ) -> Result<Option<Action>, D::Error> {
+        let button = match pedal {
+            Pedal::Short(number) => {
+                let effect = EFFECTS.get(number);
+                return Ok(effect.and_then(|&slot| self.toggle(slot)).map(Action::Send));
+            }
+            TUNER => Some(Button::Tuner),
+            Pedal::Long(number) if number < PRESETS.len() => {
+                NonZeroU8::new(number as u8 + 1).map(Button::Preset)
+            }
+            Pedal::Long(_) => None,
+        };
+        match button {
+            Some(button) => self.press(display, button, Point::zero()),
+            None => Ok(None),
+        }
+    }
+
+    fn use_knob<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        knob: Knob,
+    ) -> Result<Option<Action>, D::Error> {
+        match (self.view, knob) {
+            (View::Message | View::Tuner, _) | (View::Effects, Knob::Hold) => {}
+            (View::Effects, Knob::Turn { is_right, .. }) => {
+                self.outline_next_effect(display, is_right)?;
+            }
+            (View::Effects, Knob::Press) => match self.outlined {
+                Some(slot) => self.open(display, View::Dials { slot })?,
+                None => self.outline_next_effect(display, true)?,
+            },
+            (View::Models { .. }, Knob::Turn { is_right, .. }) => {
+                let step = if is_right { 1 } else { -1 };
+                self.turn_page(display, |page| page.checked_add_signed(step))?;
+            }
+            (View::Models { slot, .. }, Knob::Press) => {
+                self.open(display, View::Dials { slot })?;
+            }
+            (View::Dials { .. }, Knob::Turn { is_right, is_fast }) => {
+                let step = if is_fast { FAST_STEP } else { 1 };
+                return self.set_dial(display, self.dial, |setting| match setting.is_switch {
+                    true if setting.is_on() == is_right => setting.value,
+                    true if is_right => 100,
+                    true => 0,
+                    false if is_right => (setting.value + step).min(100),
+                    false => setting.value.saturating_sub(step),
+                });
+            }
+            (View::Dials { slot }, Knob::Press) => {
+                let count = self.settings(slot).count().max(1);
+                self.outline_dial(display, (self.dial + 1) % count)?;
+            }
+            (View::Models { .. } | View::Dials { .. }, Knob::Hold) => {
+                self.open(display, View::Effects)?;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Moves the outline along the signal chain. It starts at the amp model, and
+    /// stops at the ends.
+    fn outline_next_effect<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        is_right: bool,
+    ) -> Result<(), D::Error> {
+        let next = match self.outlined {
+            None => Slot::Amp,
+            Some(slot) => {
+                let step = if is_right { 1 } else { -1 };
+                let index = (slot as usize).checked_add_signed(step);
+                let next = index.and_then(|index| Slot::ALL.get(index));
+                next.copied().unwrap_or(slot)
+            }
+        };
+        let previous = self.outlined.replace(next);
+        self.move_outline(display, previous)
+    }
+
+    /// Draws the outline on the effects, if it was somewhere else.
+    fn move_outline<D: DrawTarget<Color = Rgb565>>(
+        &self,
+        display: &mut D,
+        previous: Option<Slot>,
+    ) -> Result<(), D::Error> {
+        if previous == self.outlined {
+            return Ok(());
+        }
+        for (slot, color) in [(previous, BACKGROUND), (self.outlined, TEXT)] {
+            if let Some(slot) = slot {
+                draw_outline(display, layout::effect_cell(slot), color)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Selects the dial that the knob turns.
+    fn outline_dial<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        row: usize,
+    ) -> Result<(), D::Error> {
+        let View::Dials { slot } = self.view else {
+            return Ok(());
+        };
+        let count = self.settings(slot).count();
+        if row == self.dial || row >= count {
+            return Ok(());
+        }
+        let previous = core::mem::replace(&mut self.dial, row);
+        for (row, color) in [(previous, BACKGROUND), (row, TEXT)] {
+            if row < count {
+                draw_outline(display, layout::dial_cells(row, count).all(), color)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn touch<D: DrawTarget<Color = Rgb565>>(
         &mut self,
         display: &mut D,
         touch: Touch,
@@ -336,9 +527,8 @@ impl Ui {
                 };
                 let button = layout::button_at(self.view, dials, point);
                 // Anything else means no.
-                if self.save == Save::Confirming && button != Some(Button::Save) {
-                    self.save = Save::Idle;
-                    self.draw_actions(display)?;
+                if button != Some(Button::Save) {
+                    self.cancel_save(display)?;
                 }
                 match button {
                     Some(button) => self.press(display, button, point),
@@ -419,6 +609,18 @@ impl Ui {
         Ok(None)
     }
 
+    /// Stops asking for confirmation, if we were.
+    fn cancel_save<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+    ) -> Result<(), D::Error> {
+        if self.save != Save::Confirming {
+            return Ok(());
+        }
+        self.save = Save::Idle;
+        self.draw_actions(display)
+    }
+
     /// Asks for confirmation the first time.
     fn press_save<D: DrawTarget<Color = Rgb565>>(
         &mut self,
@@ -487,13 +689,28 @@ impl Ui {
         })
     }
 
-    /// Turns a dial that's on the screen. Switches always go to the other side,
-    /// but not while sliding over them.
+    /// Turns a dial by touching it. Switches always go to the other side, but not
+    /// while sliding over them.
     fn turn_dial<D: DrawTarget<Color = Rgb565>>(
         &mut self,
         display: &mut D,
         row: usize,
         turn: impl Fn(u8) -> u8,
+    ) -> Result<Option<Action>, D::Error> {
+        self.outline_dial(display, row)?;
+        self.set_dial(display, row, |setting| match setting.is_switch {
+            true if setting.is_on() => 0,
+            true => 100,
+            false => turn(setting.value),
+        })
+    }
+
+    /// Sets a dial that's on the screen.
+    fn set_dial<D: DrawTarget<Color = Rgb565>>(
+        &mut self,
+        display: &mut D,
+        row: usize,
+        value: impl Fn(&Setting) -> u8,
     ) -> Result<Option<Action>, D::Error> {
         let View::Dials { slot } = self.view else {
             return Ok(None);
@@ -501,12 +718,10 @@ impl Ui {
         let Some(setting) = self.settings(slot).nth(row) else {
             return Ok(None);
         };
-        let value = if setting.is_switch {
+        if setting.is_switch {
             self.pressed = None;
-            if setting.is_on() { 0 } else { 100 }
-        } else {
-            turn(setting.value)
-        };
+        }
+        let value = value(&setting);
         let Some(tone) = self.tone.as_ref().filter(|_| value != setting.value) else {
             return Ok(None);
         };
@@ -554,6 +769,8 @@ impl Ui {
         view: View,
     ) -> Result<(), D::Error> {
         self.view = view;
+        self.pressed = None;
+        self.dial = 0;
         self.draw_body(display)
     }
 
@@ -653,6 +870,7 @@ impl Ui {
     ) -> Result<(), D::Error> {
         self.tone = None;
         self.pressed = None;
+        self.outlined = None;
         self.save = Save::Idle;
         self.forget_stored();
         // The tests check that all of ours fit.
@@ -705,6 +923,7 @@ impl Ui {
         if self.preset != previous.preset {
             self.draw_presets(display)?;
         }
+        self.move_outline(display, previous.outlined)?;
         self.draw_effects(display, previous.tone.as_ref())
     }
 
@@ -774,7 +993,8 @@ impl Ui {
             }
             View::Effects => {
                 self.draw_presets(display)?;
-                self.draw_effects(display, None)
+                self.draw_effects(display, None)?;
+                self.move_outline(display, None)
             }
             View::Models { slot, page } => self.draw_models(display, slot, page),
             View::Dials { slot } => self.draw_dials(display, slot),
@@ -790,6 +1010,9 @@ impl Ui {
         let count = self.settings(slot).count();
         for (row, setting) in self.settings(slot).enumerate() {
             setting.draw(display, row, count)?;
+            if row == self.dial {
+                draw_outline(display, layout::dial_cells(row, count).all(), TEXT)?;
+            }
         }
         draw_navigation(display, Button::Back, "Back")?;
         let name = self.tone.as_ref().map_or("", |tone| name(tone, slot));
@@ -1069,6 +1292,22 @@ fn fitting_font<'a>(fonts: &[&'a MonoFont<'a>], text: &str, area: Rectangle) -> 
 
 fn button_color(is_active: bool) -> Rgb565 {
     if is_active { ACTIVE_BUTTON } else { BUTTON }
+}
+
+/// Shows what the knob is for. The color of the background removes it.
+fn draw_outline<D: DrawTarget<Color = Rgb565>>(
+    display: &mut D,
+    cell: Rectangle,
+    color: Rgb565,
+) -> Result<(), D::Error> {
+    let style = PrimitiveStyleBuilder::new()
+        .stroke_color(color)
+        .stroke_width(OUTLINE_WIDTH)
+        .stroke_alignment(StrokeAlignment::Inside)
+        .build();
+    cell.offset(-OUTLINE_MARGIN)
+        .into_styled(style)
+        .draw(display)
 }
 
 /// Fills an area, with a label in the middle. Whatever doesn't fit is cut off.

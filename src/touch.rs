@@ -1,31 +1,23 @@
 //! Reads the display's XPT2046 resistive touch controller, and passes on touches.
 
 use defmt::{debug, info, unwrap};
-use embassy_rp::gpio::{self, Input, Level, Output, Pull};
+use embassy_rp::Peri;
+use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::mode::{Async, Blocking};
 use embassy_rp::peripherals::{PIN_10, PIN_11, PIN_12, PIN_13, PIN_14, SPI1};
 use embassy_rp::spi::{self, Spi};
 use embassy_rp::time::Hertz;
-use embassy_rp::{Peri, bind_interrupts};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Sender;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embedded_graphics::prelude::Point;
 use touch_calibration::{Calibration, Raw, targets};
 
+use crate::controls::{DEBOUNCE, LONG_PRESS, released};
 use crate::display::Display;
-
-bind_interrupts!(struct Irqs {
-    IO_IRQ_BANK0 => gpio::InterruptHandler<PIN_14>;
-});
+use crate::{Inputs, Irqs};
 
 const FREQUENCY: u32 = 2_000_000;
-/// How long the screen has to be touched, or let go, for it to count.
-const DEBOUNCE: Duration = Duration::from_millis(20);
 /// How long the screen has to be held at startup to calibrate it again.
 const HOLD: Duration = Duration::from_secs(1);
-/// How long a touch is a short one.
-const LONG_PRESS: Duration = Duration::from_millis(500);
 /// How often to check where the finger is while it's down.
 const MOVE_INTERVAL: Duration = Duration::from_millis(30);
 /// Smaller movements, in pixels, are taken for noise.
@@ -48,18 +40,14 @@ pub struct Pins {
 }
 
 #[embassy_executor::task]
-pub async fn run(
-    mut touch: Touch,
-    calibration: Calibration,
-    touches: Sender<'static, CriticalSectionRawMutex, ui::Touch, 4>,
-) -> ! {
+pub async fn run(mut touch: Touch, calibration: Calibration, inputs: Inputs) -> ! {
     // It may still be touched from startup.
     touch.released().await;
     loop {
         let raw = touch.tap().await;
         let mut last = to_screen(&calibration, raw);
         debug!("Touched {}, {} (raw {})", last.x, last.y, raw);
-        touches.send(ui::Touch::Press(last)).await;
+        inputs.send(ui::Input::Touch(ui::Touch::Press(last))).await;
 
         let hold_at = Instant::now() + LONG_PRESS;
         let mut is_held = false;
@@ -69,7 +57,7 @@ pub async fn run(
         while with_timeout(MOVE_INTERVAL, touch.released()).await.is_err() {
             if !is_held && Instant::now() >= hold_at {
                 is_held = true;
-                touches.send(ui::Touch::Hold).await;
+                inputs.send(ui::Input::Touch(ui::Touch::Hold)).await;
             }
             let Some(raw) = touch.position() else {
                 continue;
@@ -78,10 +66,10 @@ pub async fn run(
                 && is_move(last, point)
             {
                 last = point;
-                touches.send(ui::Touch::Move(point)).await;
+                inputs.send(ui::Input::Touch(ui::Touch::Move(point))).await;
             }
         }
-        touches.send(ui::Touch::Release).await;
+        inputs.send(ui::Input::Touch(ui::Touch::Release)).await;
     }
 }
 
@@ -166,15 +154,7 @@ impl Touch {
 
     /// Waits until the screen has stayed untouched for a while.
     async fn released(&mut self) {
-        loop {
-            self.irq.wait_for_high().await;
-            if with_timeout(DEBOUNCE, self.irq.wait_for_low())
-                .await
-                .is_err()
-            {
-                return;
-            }
-        }
+        released(&mut self.irq).await;
     }
 
     /// Takes the median of a few readings, as single ones are noisy.

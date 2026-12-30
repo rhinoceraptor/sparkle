@@ -19,8 +19,9 @@ use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
 use static_cell::StaticCell;
-use ui::{Action, Screens, Touch, Update};
+use ui::{Action, Input, Screens, Update};
 
+use crate::INPUT_CAPACITY;
 use crate::commands::Requests;
 
 const FREQUENCY: u32 = 62_500_000;
@@ -74,20 +75,20 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
 pub async fn run(
     mut display: Display,
     updates: Receiver<'static, CriticalSectionRawMutex, Update, 4>,
-    touches: Receiver<'static, CriticalSectionRawMutex, Touch, 4>,
+    inputs: Receiver<'static, CriticalSectionRawMutex, Input, INPUT_CAPACITY>,
     requests: &'static [Requests; LINKS],
     selection: &'static Signal<CriticalSectionRawMutex, usize>,
 ) -> ! {
     let mut screens = Screens::new(&mut display).unwrap();
     loop {
-        let touch = match select(updates.receive(), touches.receive()).await {
+        let input = match select(updates.receive(), inputs.receive()).await {
             Either::First(update) => {
                 screens.show(&mut display, update).unwrap();
                 continue;
             }
-            Either::Second(touch) => touch,
+            Either::Second(input) => input,
         };
-        let Some((link, action)) = screens.touch(&mut display, touch).unwrap() else {
+        let Some((link, action)) = screens.input(&mut display, input).unwrap() else {
             continue;
         };
         match action {

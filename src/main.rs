@@ -6,6 +6,7 @@
 
 mod ble;
 mod commands;
+mod controls;
 mod display;
 mod radio;
 mod storage;
@@ -15,8 +16,10 @@ use amp_list::LINKS;
 use defmt::unwrap;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_rp::peripherals::{PIN_2, PIN_3, PIN_4, PIN_5, PIN_6, PIN_7, PIN_14, PIN_15};
+use embassy_rp::{bind_interrupts, gpio};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::Channel;
+use embassy_sync::channel::{Channel, Sender};
 use embassy_sync::signal::Signal;
 use panic_probe as _;
 use ui::{Status, Update};
@@ -30,7 +33,18 @@ static REQUESTS: [Requests; LINKS] = [const { Requests::new() }; LINKS];
 /// The slot of the amp that was tapped last.
 static SELECTION: Signal<CriticalSectionRawMutex, usize> = Signal::new();
 static STATUS: Channel<CriticalSectionRawMutex, Update, 4> = Channel::new();
-static TOUCHES: Channel<CriticalSectionRawMutex, ui::Touch, 4> = Channel::new();
+/// From the touch screen, the footswitches and the knob.
+static INPUTS: Channel<CriticalSectionRawMutex, ui::Input, INPUT_CAPACITY> = Channel::new();
+const INPUT_CAPACITY: usize = 8;
+type Inputs = Sender<'static, CriticalSectionRawMutex, ui::Input, INPUT_CAPACITY>;
+
+// All pins share an interrupt, which can only be bound in one place.
+bind_interrupts!(struct Irqs {
+    IO_IRQ_BANK0 => gpio::InterruptHandler<PIN_2>, gpio::InterruptHandler<PIN_3>,
+        gpio::InterruptHandler<PIN_4>, gpio::InterruptHandler<PIN_5>,
+        gpio::InterruptHandler<PIN_6>, gpio::InterruptHandler<PIN_7>,
+        gpio::InterruptHandler<PIN_14>, gpio::InterruptHandler<PIN_15>;
+});
 
 #[embassy_executor::main(
     executor = "embassy_rp::executor::Executor",
@@ -75,11 +89,27 @@ async fn main(spawner: Spawner) {
     spawner.spawn(unwrap!(display::run(
         display,
         STATUS.receiver(),
-        TOUCHES.receiver(),
+        INPUTS.receiver(),
         &REQUESTS,
         &SELECTION
     )));
-    spawner.spawn(unwrap!(touch::run(touch, calibration, TOUCHES.sender())));
+    spawner.spawn(unwrap!(touch::run(touch, calibration, INPUTS.sender())));
+    controls::start(
+        spawner,
+        controls::Pins {
+            pedal_1: p.PIN_2,
+            pedal_2: p.PIN_3,
+            pedal_3: p.PIN_4,
+            pedal_4: p.PIN_5,
+            pedal_5: p.PIN_6,
+            pedal_6: p.PIN_7,
+            clk: p.PIN_8,
+            dt: p.PIN_9,
+            sw: p.PIN_15,
+        },
+        p.PIO1,
+        INPUTS.sender(),
+    );
     STATUS.send(Update::Link(0, Status::Starting)).await;
 
     let (controller, _control) = radio::init(
