@@ -23,10 +23,12 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
 - `crates/touch-calibration/`: works out the touch calibration from four taps, and its
   stored format. Also tested on the host.
 - `crates/ui/`: what's on the screen, and what tapping it, the footswitches and the
-  knob do. `layout.rs` has
-  which button is where. `screens.rs` keeps a `Ui` for each link, and those that
-  aren't shown draw on nothing. Doesn't touch the hardware, so it's tested on the host,
-  and can be rendered there.
+  knob do. Doesn't touch the hardware, so it's tested on the host, and can be rendered
+  there. `lib.rs` has `Ui`, the state for one amp, which doesn't draw anything.
+  `screens.rs` keeps one for each link. `views.rs`, `dials.rs` and `tuner.rs` turn it
+  into [Buoyant](https://crates.io/crates/buoyant) views, always for the whole screen.
+  `button.rs` records where the layout puts the buttons, to find what's touched.
+  `canvas.rs` draws in memory and only sends what's different to the display.
   `symbols/` has a BMP for every model. The user draws these, so don't overwrite
   them. New models need one too, and a line in `symbols.rs`.
 - `src/main.rs`: pin assignments, and the `REQUESTS`, `SELECTION`, `STATUS` and
@@ -87,10 +89,11 @@ If the firmware is updated, take it from the pinned Embassy revision.
   writes stop everything else, interrupts included.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
   0 and 1 drive it. PIO1 follows the knob, whose CLK and DT need consecutive pins.
-- Display writes block the executor. Redrawing everything below the amps took
-  about 300 ms, and switching between two amps takes about 190 ms, as it only draws
-  what differs. `opt-level = 3` hardly helps. After startup only the parts that
-  changed are redrawn.
+- Drawing and display writes block the executor. Each time, everything is drawn in
+  memory, in bands of 64 lines, and only the 16x16 tiles that changed are sent. How long
+  that takes hasn't been measured on the hardware yet.
+- A framebuffer for the whole screen (300 KB) doesn't fit: `main` alone needs about
+  92 KB of stack, and the Bluetooth host another 34 KB.
 
 ## Spark protocol
 

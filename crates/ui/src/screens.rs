@@ -1,15 +1,13 @@
 //! Keeps what's shown for each amp that we're connected to, so that switching
 //! between them is instant.
 
-use core::convert::Infallible;
-
 use amp_list::{LINKS, SLOTS};
 use embedded_graphics::pixelcolor::Rgb565;
-use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::Rectangle;
+use embedded_graphics::prelude::DrawTarget;
 use spark_protocol::AmpName;
 
-use crate::{Action, Input, NEXT_AMP, SCREEN, Status, Ui, draw_amps};
+use crate::button::Buttons;
+use crate::{Action, Canvas, Input, NEXT_AMP, Status, Touch, Ui, views};
 
 /// Something that happened, which may have to be shown.
 #[derive(Clone)]
@@ -34,79 +32,83 @@ pub struct Screens {
     pub(crate) amps: [Ui; LINKS],
     /// The link of the amp that's on the screen.
     shown: usize,
-    /// Which slots have an amp that's nearby.
-    nearby: [bool; SLOTS],
+    /// The amps nearby, by slot.
+    names: [Option<AmpName>; SLOTS],
     /// The slot of the selected one, if it's nearby.
     selected: Option<usize>,
 }
 
+impl Default for Screens {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Screens {
-    /// Draws the whole screen, before anything is known.
-    pub fn new<D: DrawTarget<Color = Rgb565>>(display: &mut D) -> Result<Self, D::Error> {
-        let hidden = || {
-            let Ok(ui) = Ui::new(&mut Hidden);
-            ui
-        };
-        let mut amps = core::array::from_fn(|_| hidden());
-        amps[0] = Ui::new(display)?;
-        Ok(Self {
-            amps,
+    /// Before anything is known.
+    pub fn new() -> Self {
+        Self {
+            amps: core::array::from_fn(|_| Ui::new()),
             shown: 0,
-            nearby: [false; SLOTS],
+            names: [const { None }; SLOTS],
             selected: None,
-        })
+        }
     }
 
-    pub fn show<D: DrawTarget<Color = Rgb565>>(
-        &mut self,
+    /// Draws the whole screen, but only sends what's different from the last time.
+    pub fn draw<D: DrawTarget<Color = Rgb565>>(
+        &self,
+        canvas: &mut Canvas,
         display: &mut D,
-        update: Update,
     ) -> Result<(), D::Error> {
+        views::draw(self.shown(), &self.names, self.selected, canvas, display)
+    }
+
+    fn shown(&self) -> &Ui {
+        &self.amps[self.shown]
+    }
+
+    pub fn show(&mut self, update: Update) {
         match update {
-            Update::Link(link, status) if link == self.shown => {
-                self.amps[link].show(display, status)
-            }
-            Update::Link(link, status) => {
-                let Ok(()) = self.amps[link].show(&mut Hidden, status);
-                Ok(())
-            }
+            Update::Link(link, status) => self.amps[link].show(status),
             Update::Amps {
                 names,
                 selected,
                 link,
             } => {
-                self.nearby = names.each_ref().map(Option::is_some);
+                self.names = names;
                 self.selected = selected;
-                draw_amps(display, &names, selected)?;
                 if link != self.shown {
-                    let is_covered = self.amps[self.shown].leave();
-                    let previous = &self.amps[self.shown];
-                    self.amps[link].draw_over(display, previous, is_covered)?;
+                    self.amps[self.shown].leave();
                     self.shown = link;
                 }
                 let message = match selected {
-                    Some(_) => return Ok(()),
-                    None if names.iter().any(Option::is_some) => "Select an amp",
+                    Some(_) => return,
+                    None if self.names.iter().any(Option::is_some) => "Select an amp",
                     None => "Looking for amps...",
                 };
-                self.amps[link].show_message(display, message)
+                self.amps[link].show_message(message);
             }
         }
     }
 
     /// Returns what the input asks for, and the link of the amp that it's for.
-    pub fn input<D: DrawTarget<Color = Rgb565>>(
-        &mut self,
-        display: &mut D,
-        input: Input,
-    ) -> Result<Option<(usize, Action)>, D::Error> {
-        let shown = &mut self.amps[self.shown];
-        let mut action = shown.input(display, input)?;
+    pub fn input(&mut self, input: Input) -> Option<(usize, Action)> {
+        let pressed = match input {
+            Input::Touch(Touch::Press(point)) => self.buttons().at(point),
+            _ => None,
+        };
+        let mut action = self.amps[self.shown].input(input, pressed);
         // While the tuner is on, this only closes it.
         if input == Input::Pedal(NEXT_AMP) && action.is_none() {
             action = self.next_amp().map(Action::SelectAmp);
         }
-        Ok(action.map(|action| (self.shown, action)))
+        action.map(|action| (self.shown, action))
+    }
+
+    /// Where the buttons on the screen are.
+    pub(crate) fn buttons(&self) -> Buttons {
+        views::buttons(self.shown(), &self.names, self.selected)
     }
 
     /// The slot of the next amp that's nearby, if there's another one. After the
@@ -115,39 +117,7 @@ impl Screens {
         let after = self.selected.map_or(0, |selected| selected + 1);
         (after..after + SLOTS)
             .map(|slot| slot % SLOTS)
-            .find(|&slot| self.nearby[slot])
+            .find(|&slot| self.names[slot].is_some())
             .filter(|&slot| self.selected != Some(slot))
-    }
-}
-
-/// What the amps that aren't shown draw on.
-struct Hidden;
-
-impl OriginDimensions for Hidden {
-    fn size(&self) -> Size {
-        SCREEN
-    }
-}
-
-impl DrawTarget for Hidden {
-    type Color = Rgb565;
-    type Error = Infallible;
-
-    fn draw_iter<I>(&mut self, _: I) -> Result<(), Infallible>
-    where
-        I: IntoIterator<Item = Pixel<Rgb565>>,
-    {
-        Ok(())
-    }
-
-    fn fill_contiguous<I>(&mut self, _: &Rectangle, _: I) -> Result<(), Infallible>
-    where
-        I: IntoIterator<Item = Rgb565>,
-    {
-        Ok(())
-    }
-
-    fn fill_solid(&mut self, _: &Rectangle, _: Rgb565) -> Result<(), Infallible> {
-        Ok(())
     }
 }

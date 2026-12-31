@@ -3,22 +3,27 @@
 
 use core::fmt::Write;
 
+use buoyant::if_view;
+use buoyant::view::prelude::*;
 use embedded_graphics::pixelcolor::Rgb565;
-use embedded_graphics::prelude::*;
-use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
-use embedded_graphics::text::Alignment;
-use heapless::String;
-use profont::{PROFONT_12_POINT, PROFONT_14_POINT, PROFONT_24_POINT};
+use embedded_graphics::primitives::Rectangle as Area;
+use heapless::{String, Vec};
+use profont::{PROFONT_12_POINT, PROFONT_14_POINT, PROFONT_18_POINT, PROFONT_24_POINT};
 use spark_protocol::Tone;
 use spark_protocol::models::{Dial, Slot};
 
-use crate::layout::{DialCells, dial_cells};
-use crate::{BUTTON, MARGIN, button_color, draw_label, draw_text, fitting_font};
+use crate::button::{Buttons, Touchable};
+use crate::views::{
+    ACTIVE_BUTTON, BACKGROUND, BODY_HEIGHT, BUTTON, Fonts, Item, MARGIN, NAVIGATION_FONTS,
+    ROW_HEIGHT, button, button_color, fitting_text, label, outline,
+};
+use crate::{Button, Ui};
 
 /// Between the end of a slider and its text.
-const PADDING: i32 = 8;
-/// Fits "10.0" in the font for values.
-const VALUE_WIDTH: u32 = 48;
+const PADDING: u32 = 8;
+const FONTS: Fonts = [&PROFONT_14_POINT, &PROFONT_12_POINT];
+const STEP_FONTS: Fonts = [&PROFONT_24_POINT, &PROFONT_18_POINT];
+const MAX_DIALS: usize = 8;
 
 /// A dial of a model that's in use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,99 +69,132 @@ impl Setting {
     pub fn is_on(&self) -> bool {
         self.value >= 50
     }
+}
 
-    /// Draws all of it. `count` is how many there are.
-    pub fn draw<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-        row: usize,
-        count: usize,
-    ) -> Result<(), D::Error> {
-        let cells = dial_cells(row, count);
-        if self.is_switch {
-            let area = cells.all().offset(-MARGIN);
-            let color = button_color(self.is_on());
-            area.into_styled(PrimitiveStyle::with_fill(color))
-                .draw(display)?;
-            let value = if self.is_on() { "On" } else { "Off" };
-            return self.draw_texts(display, area, value);
+/// The value for a touch on a slider, or past either end.
+pub fn value_at(area: Area, x: i32) -> u8 {
+    let slider = area.offset(-(MARGIN as i32));
+    let width = slider.size.width as i32;
+    let x = (x - slider.top_left.x).clamp(0, width);
+    ((x * 100 + width / 2) / width) as u8
+}
+
+/// How much of a slider is filled.
+pub fn filled(width: u32, value: u8) -> u32 {
+    width * u32::from(value) / 100
+}
+
+pub struct Page<'a> {
+    rows: Vec<Row, MAX_DIALS>,
+    back: Item<'a>,
+    /// The name of the model that they belong to.
+    title: &'a str,
+}
+
+struct Row {
+    index: usize,
+    setting: Setting,
+    height: u32,
+    /// Whether the knob turns this one.
+    is_outlined: bool,
+}
+
+impl<'a> Page<'a> {
+    pub fn new(ui: &Ui, slot: Slot, title: &'a str) -> Self {
+        let count = ui.settings(slot).count() as u32;
+        // As high as the models, if there's enough room.
+        let height = ((BODY_HEIGHT - ROW_HEIGHT) / count.max(1)).min(ROW_HEIGHT);
+        let rows = ui.settings(slot).enumerate().map(|(index, setting)| Row {
+            index,
+            setting,
+            height,
+            is_outlined: index == ui.dial,
+        });
+        Self {
+            rows: rows.take(MAX_DIALS).collect(),
+            back: Item::new(Button::Back, "Back", BUTTON),
+            title,
         }
-        for (cell, label) in [(cells.decrease, "-"), (cells.increase, "+")] {
-            draw_label(
-                display,
-                cell.offset(-MARGIN),
-                BUTTON,
-                &PROFONT_24_POINT,
-                label,
-            )?;
-        }
-        self.draw_slider(display, &cells)
     }
 
-    /// Draws only what's different after the value has changed, as redrawing
-    /// everything flickers.
-    pub fn redraw<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-        previous: &Self,
-        row: usize,
-        count: usize,
-    ) -> Result<(), D::Error> {
-        if self.is_switch {
-            return self.draw(display, row, count);
-        }
-        let cells = dial_cells(row, count);
-        let area = cells.slider();
-        let ends = [self.value, previous.value].map(|value| cells.position(value));
-        let left = ends[0].min(ends[1]);
-        let changed = Rectangle::new(
-            Point::new(left, area.top_left.y),
-            Size::new(ends[0].abs_diff(ends[1]), area.size.height),
-        );
-        self.draw_slider(&mut display.clipped(&changed), &cells)?;
-        let value_left = area.top_left.x + (area.size.width - VALUE_WIDTH) as i32;
-        let value = Rectangle::new(
-            Point::new(value_left, area.top_left.y),
-            Size::new(VALUE_WIDTH, area.size.height),
-        );
-        self.draw_slider(&mut display.clipped(&value), &cells)
+    pub fn view(&self) -> impl View<Rgb565, Buttons> {
+        let navigation = HStack::new((
+            button(&self.back, NAVIGATION_FONTS)
+                .frame()
+                .with_width(crate::SCREEN.width / 4),
+            label(self.title, BACKGROUND, NAVIGATION_FONTS),
+        ));
+        VStack::new((
+            ForEach::<MAX_DIALS>::new_vertical(&self.rows, Row::view),
+            Spacer::default(),
+            navigation.frame().with_height(ROW_HEIGHT),
+        ))
+    }
+}
+
+impl Row {
+    fn view(&self) -> impl View<Rgb565, Buttons> {
+        let row = if_view!((self.setting.is_switch) {
+            self.switch()
+        } else {
+            HStack::new((
+                step(Button::Decrease(self.index), "-"),
+                self.slider(),
+                step(Button::Increase(self.index), "+"),
+            ))
+        });
+        row.frame()
+            .with_height(self.height)
+            .overlay(Alignment::Center, outline(self.is_outlined))
     }
 
-    fn draw_slider<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-        cells: &DialCells,
-    ) -> Result<(), D::Error> {
-        let area = cells.slider();
-        let filled = (cells.position(self.value) - area.top_left.x) as u32;
-        let height = area.size.height;
-        let left = Rectangle::new(area.top_left, Size::new(filled, height));
-        let right = Rectangle::new(
-            area.top_left + Point::new(filled as i32, 0),
-            Size::new(area.size.width - filled, height),
-        );
-        for (part, is_filled) in [(left, true), (right, false)] {
-            part.into_styled(PrimitiveStyle::with_fill(button_color(is_filled)))
-                .draw(display)?;
-        }
+    fn switch(&self) -> impl View<Rgb565, Buttons> {
+        let is_on = self.setting.is_on();
+        let value = Text::new(if is_on { "On" } else { "Off" }, FONTS[0]);
+        let texts = self
+            .texts(value)
+            .background_color(button_color(is_on), Rectangle);
+        Touchable::new(
+            Button::Slider(self.index),
+            texts.padding(Edges::All, MARGIN),
+        )
+    }
+
+    fn slider(&self) -> impl View<Rgb565, Buttons> {
+        let value = self.setting.value;
         // Like the app, which goes from 0 to 10.
-        let mut value = String::<4>::new();
-        write!(value, "{}.{}", self.value / 10, self.value % 10).unwrap_or_default();
-        self.draw_texts(display, area, &value)
+        let number = Text::new_fmt::<4>(format_args!("{}.{}", value / 10, value % 10), FONTS[0]);
+        let bar = GeometryReader::new(move |size| {
+            HStack::new((
+                Rectangle
+                    .foreground_color(ACTIVE_BUTTON)
+                    .frame()
+                    .with_width(filled(size.width, value)),
+                Rectangle.foreground_color(BUTTON),
+            ))
+        });
+        let texts = self.texts(number).background(Alignment::Center, bar);
+        Touchable::new(
+            Button::Slider(self.index),
+            texts.padding(Edges::All, MARGIN),
+        )
     }
 
-    fn draw_texts<D: DrawTarget<Color = Rgb565>>(
-        &self,
-        display: &mut D,
-        area: Rectangle,
-        value: &str,
-    ) -> Result<(), D::Error> {
-        let y = area.center().y;
-        let left = Point::new(area.top_left.x + PADDING, y);
-        let right = Point::new(area.top_left.x + area.size.width as i32 - 1 - PADDING, y);
-        let fonts = [&PROFONT_14_POINT, &PROFONT_12_POINT];
-        let font = fitting_font(&fonts, &self.name, area);
-        draw_text(display, left, Alignment::Left, font, &self.name)?;
-        draw_text(display, right, Alignment::Right, &PROFONT_14_POINT, value)
+    /// The name on the left, and the value on the right.
+    fn texts(&self, value: impl View<Rgb565, Buttons>) -> impl View<Rgb565, Buttons> {
+        HStack::new((
+            fitting_text(&self.setting.name, FONTS),
+            Spacer::default(),
+            value,
+        ))
+        .padding(Edges::Horizontal, PADDING)
+        .flex_infinite_height(VerticalAlignment::Center)
     }
+}
+
+/// A square button for a small step.
+fn step(name: Button, text: &str) -> impl View<Rgb565, Buttons> {
+    Touchable::new(name, label(text, BUTTON, STEP_FONTS))
+        .frame()
+        .with_width(ROW_HEIGHT)
 }

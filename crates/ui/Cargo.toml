@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 amp-list = { path = "../amp-list" }
+buoyant = "0.7.1"
 embedded-graphics = "0.8.2"
 heapless = "0.9"
 profont = "0.7"

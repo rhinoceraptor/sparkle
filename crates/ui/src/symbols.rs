@@ -1,7 +1,15 @@
 //! The pictures of the models. They're BMP files, which are meant to be edited.
 
+use embedded_graphics::image::ImageDrawable;
+use embedded_graphics::pixelcolor::Rgb565;
+use embedded_graphics::prelude::*;
+use embedded_graphics::primitives::Rectangle;
 use spark_protocol::Tone;
 use spark_protocol::models::{REVERB_TYPES, Slot};
+use tinybmp::Bmp;
+
+/// Symbols show the button's color where they have this one.
+const TRANSPARENT: Rgb565 = Rgb565::BLACK;
 
 /// What size the pictures of effects are.
 #[cfg(test)]
@@ -146,5 +154,38 @@ pub fn named(slot: Slot, name: &str) -> Option<&'static [u8]> {
             "Plate Rich" => "plate-rich",
             "Plate Long" => "plate-long",
         }),
+    }
+}
+
+/// A symbol to draw on a button, whose color shows where it's transparent.
+pub struct Symbol(Option<Bmp<'static, Rgb565>>);
+
+impl Symbol {
+    pub fn new(file: &'static [u8]) -> Self {
+        // The tests check that all of the files are valid.
+        Self(Bmp::from_slice(file).ok())
+    }
+}
+
+impl OriginDimensions for Symbol {
+    fn size(&self) -> Size {
+        self.0.map_or(Size::zero(), |symbol| symbol.size())
+    }
+}
+
+impl ImageDrawable for Symbol {
+    type Color = Rgb565;
+
+    fn draw<D: DrawTarget<Color = Rgb565>>(&self, target: &mut D) -> Result<(), D::Error> {
+        let pixels = self.0.iter().flat_map(Bmp::pixels);
+        target.draw_iter(pixels.filter(|&Pixel(_, color)| color != TRANSPARENT))
+    }
+
+    fn draw_sub_image<D: DrawTarget<Color = Rgb565>>(
+        &self,
+        target: &mut D,
+        area: &Rectangle,
+    ) -> Result<(), D::Error> {
+        self.draw(&mut target.translated(-area.top_left).clipped(area))
     }
 }

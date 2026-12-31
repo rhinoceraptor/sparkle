@@ -18,8 +18,8 @@ use mipidsi::Builder;
 use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
-use static_cell::StaticCell;
-use ui::{Action, Input, Screens, Update};
+use static_cell::{ConstStaticCell, StaticCell};
+use ui::{Action, Canvas, Input, Screens, Update};
 
 use crate::INPUT_CAPACITY;
 use crate::commands::Requests;
@@ -79,16 +79,23 @@ pub async fn run(
     requests: &'static [Requests; LINKS],
     selection: &'static Signal<CriticalSectionRawMutex, usize>,
 ) -> ! {
-    let mut screens = Screens::new(&mut display).unwrap();
+    // Too large for the stack.
+    static CANVAS: ConstStaticCell<Canvas> = ConstStaticCell::new(Canvas::new());
+    let canvas = CANVAS.take();
+    let mut screens = Screens::new();
     loop {
+        // Drawing takes longer than anything else, so catch up first.
+        if updates.is_empty() && inputs.is_empty() {
+            screens.draw(canvas, &mut display).unwrap();
+        }
         let input = match select(updates.receive(), inputs.receive()).await {
             Either::First(update) => {
-                screens.show(&mut display, update).unwrap();
+                screens.show(update);
                 continue;
             }
             Either::Second(input) => input,
         };
-        let Some((link, action)) = screens.input(&mut display, input).unwrap() else {
+        let Some((link, action)) = screens.input(input) else {
             continue;
         };
         match action {
