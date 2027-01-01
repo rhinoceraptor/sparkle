@@ -80,8 +80,10 @@ If the firmware is updated, take it from the pinned Embassy revision.
 
 - The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
   It was chosen during the port, and works on real hardware, except that the
-  footswitches, the knob and the capacitive touch screen haven't been tried yet.
-- The display module has to run on 3.3V, as it pulls the I2C pins up to its supply.
+  footswitches and the knob haven't been tried yet.
+- The display module runs on 5V, for a brighter backlight. It pulls the I2C pins up to
+  its supply, so each needs a 22 kΩ resistor to ground. Without those, it has to run on
+  3.3V.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
   0 and 1 drive it. PIO1 follows the knob, whose CLK and DT need consecutive pins.
 - Drawing and display writes block the executor. Each time, everything is drawn in

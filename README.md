@@ -56,28 +56,34 @@ controller, such as the 4.0 inch
 [MSP4031](https://www.lcdwiki.com/4.0inch_Capacitive_SPI_Module_ST7796). "Pin" is the
 physical pin number on the Pico.
 
-| Display   | Pico        | Pin | Purpose           |
-| --------- | ----------- | --- | ----------------- |
-| VCC       | 3V3(OUT)    | 36  | Power             |
-| GND       | GND         | 38  | Ground            |
-| LCD_CS    | GP17        | 22  | Display select    |
-| LCD_RST   | GP21        | 27  | Display reset     |
-| LCD_RS    | GP20        | 26  | Data or command   |
-| SDI(MOSI) | GP19        | 25  | Display data      |
-| SCK       | GP18        | 24  | Display clock     |
-| LED       | GP22        | 29  | Backlight         |
-| SDO(MISO) | unconnected |     | Not used          |
-| CTP_SCL   | GP11        | 15  | Touch clock       |
-| CTP_RST   | GP12        | 16  | Touch reset       |
-| CTP_SDA   | GP10        | 14  | Touch data        |
-| CTP_INT   | GP14        | 19  | Low while touched |
-| SD_CS     | unconnected |     | Not used          |
+| Display   | Pico        | Pin | Purpose                                |
+| --------- | ----------- | --- | -------------------------------------- |
+| VCC       | VBUS        | 40  | Power, 5V                              |
+| GND       | GND         | 38  | Ground                                 |
+| LCD_CS    | GP17        | 22  | Display select                         |
+| LCD_RST   | GP21        | 27  | Display reset                          |
+| LCD_RS    | GP20        | 26  | Data or command                        |
+| SDI(MOSI) | GP19        | 25  | Display data                           |
+| SCK       | GP18        | 24  | Display clock                          |
+| LED       | GP22        | 29  | Backlight                              |
+| SDO(MISO) | unconnected |     | Not used                               |
+| CTP_SCL   | GP11        | 15  | Touch clock, with a resistor to ground |
+| CTP_RST   | GP12        | 16  | Touch reset                            |
+| CTP_SDA   | GP10        | 14  | Touch data, with a resistor to ground  |
+| CTP_INT   | GP14        | 19  | Low while touched                      |
+| SD_CS     | unconnected |     | Not used                               |
 
 Before connecting it, check your module's documentation:
 
-- **VCC:** don't use 5V, even if the module's documentation recommends it. The MSP4031
-  pulls CTP_SDA and CTP_SCL up to VCC, so that would put 5V on the Pico's pins. At
-  3.3V, the backlight is slightly dimmer.
+- **VCC:** the backlight is brighter at 5V than at 3.3V. VBUS only has 5V while the
+  Pico is powered over USB.
+- **Resistors:** the MSP4031 pulls CTP_SDA and CTP_SCL up to VCC through 10 kΩ, which
+  would put 5V on the Pico's pins. Add a 22 kΩ resistor between CTP_SDA and ground, and
+  another between CTP_SCL and ground, to bring them down to about 3.4V. 20 kΩ also
+  works. Before connecting them to the Pico, measure both with the power on: they
+  shouldn't be above 3.6V.
+- **Without the resistors:** connect VCC to 3V3(OUT) (pin 36) instead. The backlight is
+  dimmer. Don't combine the resistors with 3.3V, as the signals would be too low.
 - **LED:** GP22 can only drive this directly if the module has a transistor for
   the backlight, as the MSP4031 does. If it doesn't, the LEDs draw too much current
   for the pin.
