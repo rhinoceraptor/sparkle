@@ -1489,7 +1489,6 @@ dependencies = [
  "portable-atomic",
  "spark-protocol",
  "static_cell",
- "touch-calibration",
  "trouble-host",
  "ui",
 ]
@@ -1610,10 +1609,6 @@ checksum = "df43af2cb7b369009aa14144959bb4f2720ab62034c9073242f2d3a186c2edb6"
 dependencies = [
  "embedded-graphics",
 ]
-
-[[package]]
-name = "touch-calibration"
-version = "0.1.0"
 
 [[package]]
 name = "tracing"

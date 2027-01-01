@@ -2,10 +2,9 @@ MEMORY {
     /*
      * The RP2350 has either external or internal flash.
      *
-     * The Pico 2 W has 4 MiB of external flash. The last 4 KiB sector is
-     * left out, as src/storage.rs keeps settings there.
+     * The Pico 2 W has 4 MiB of external flash.
      */
-    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K - 4K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K
     /*
      * RAM consists of 8 banks, SRAM0-SRAM7, with a striped mapping.
      * This is usually good for performance, as it distributes load on

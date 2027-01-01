@@ -27,7 +27,7 @@ use crate::dials::{Setting, settings};
 pub use crate::screens::{Screens, Update};
 use crate::tuner::Tuner;
 use crate::views::MODELS_PER_PAGE;
-pub use crate::views::{clear, draw_target};
+pub use crate::views::clear;
 
 pub const SCREEN: Size = Size::new(480, 320);
 

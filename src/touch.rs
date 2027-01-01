@@ -1,70 +1,68 @@
-//! Reads the display's XPT2046 resistive touch controller, and passes on touches.
+//! Reads the display's FT6336U capacitive touch controller, and passes on touches.
 
-use defmt::{debug, info, unwrap};
-use embassy_rp::Peri;
+use defmt::{debug, warn};
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::mode::{Async, Blocking};
-use embassy_rp::peripherals::{PIN_10, PIN_11, PIN_12, PIN_13, PIN_14, SPI1};
-use embassy_rp::spi::{self, Spi};
+use embassy_rp::i2c::{self, I2c};
+use embassy_rp::mode::Async;
+use embassy_rp::peripherals::{I2C1, PIN_10, PIN_11, PIN_12, PIN_14};
 use embassy_rp::time::Hertz;
-use embassy_time::{Duration, Instant, Timer, with_timeout};
+use embassy_rp::{Peri, bind_interrupts};
+use embassy_time::{Duration, Instant, Timer};
 use embedded_graphics::prelude::Point;
-use touch_calibration::{Calibration, Raw, targets};
 
-use crate::controls::{DEBOUNCE, LONG_PRESS, released};
-use crate::display::Display;
+use crate::controls::LONG_PRESS;
 use crate::{Inputs, Irqs};
 
-const FREQUENCY: u32 = 2_000_000;
-/// How long the screen has to be held at startup to calibrate it again.
-const HOLD: Duration = Duration::from_secs(1);
+bind_interrupts!(struct I2cIrqs {
+    I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+});
+
+const FREQUENCY: u32 = 400_000;
+const TIMEOUT: Duration = Duration::from_millis(20);
+const ADDRESS: u8 = 0x38;
+
+/// The number of fingers, followed by the position of the first.
+const TOUCHES: u8 = 0x02;
+const INTERRUPT_MODE: u8 = 0xA4;
+/// Keeps the interrupt pin low while the screen is touched, instead of pulsing it.
+const LOW_WHILE_TOUCHED: u8 = 0;
+
+/// The datasheet asks for at least 5 ms.
+const RESET: Duration = Duration::from_millis(10);
+/// How long it takes to start after a reset.
+const STARTUP: Duration = Duration::from_millis(300);
 /// How often to check where the finger is while it's down.
 const MOVE_INTERVAL: Duration = Duration::from_millis(30);
 /// Smaller movements, in pixels, are taken for noise.
 const MIN_MOVE: i32 = 2;
-const SAMPLES: usize = 5;
-
-/// Control bytes: 12-bit differential readings, with the touch interrupt left
-/// on in between.
-const READ_X: u8 = 0xD0;
-const READ_Y: u8 = 0x90;
-
-const SCREEN: (i32, i32) = (ui::SCREEN.width as i32, ui::SCREEN.height as i32);
 
 pub struct Pins {
-    pub clk: Peri<'static, PIN_10>,
-    pub mosi: Peri<'static, PIN_11>,
-    pub miso: Peri<'static, PIN_12>,
-    pub cs: Peri<'static, PIN_13>,
-    pub irq: Peri<'static, PIN_14>,
+    pub sda: Peri<'static, PIN_10>,
+    pub scl: Peri<'static, PIN_11>,
+    pub rst: Peri<'static, PIN_12>,
+    pub int: Peri<'static, PIN_14>,
 }
 
 #[embassy_executor::task]
-pub async fn run(mut touch: Touch, calibration: Calibration, inputs: Inputs) -> ! {
-    // It may still be touched from startup.
-    touch.released().await;
+pub async fn run(pins: Pins, i2c: Peri<'static, I2C1>, inputs: Inputs) -> ! {
+    let mut touch = Touch::new(pins, i2c).await;
     loop {
-        let raw = touch.tap().await;
-        let mut last = to_screen(&calibration, raw);
-        debug!("Touched {}, {} (raw {})", last.x, last.y, raw);
+        let mut last = touch.pressed().await;
+        debug!("Touched {}, {}", last.x, last.y);
         inputs.send(ui::Input::Touch(ui::Touch::Press(last))).await;
 
         let hold_at = Instant::now() + LONG_PRESS;
         let mut is_held = false;
-        // This is one reading behind, as the last one before letting go is often
-        // wrong.
-        let mut next = None;
-        while with_timeout(MOVE_INTERVAL, touch.released()).await.is_err() {
+        loop {
+            Timer::after(MOVE_INTERVAL).await;
+            let Some(point) = touch.position().await else {
+                break;
+            };
             if !is_held && Instant::now() >= hold_at {
                 is_held = true;
                 inputs.send(ui::Input::Touch(ui::Touch::Hold)).await;
             }
-            let Some(raw) = touch.position() else {
-                continue;
-            };
-            if let Some(point) = next.replace(to_screen(&calibration, raw))
-                && is_move(last, point)
-            {
+            if is_move(last, point) {
                 last = point;
                 inputs.send(ui::Input::Touch(ui::Touch::Move(point))).await;
             }
@@ -73,102 +71,76 @@ pub async fn run(mut touch: Touch, calibration: Calibration, inputs: Inputs) -> 
     }
 }
 
-fn to_screen(calibration: &Calibration, raw: Raw) -> Point {
-    let (x, y) = calibration.to_screen(raw, SCREEN);
-    Point::new(x, y)
-}
-
 fn is_move(from: Point, to: Point) -> bool {
     let distance = (to - from).abs();
     distance.x.max(distance.y) >= MIN_MOVE
 }
 
-/// Asks for taps on each corner of the screen until they make sense.
-pub async fn calibrate(touch: &mut Touch, display: &mut Display) -> Calibration {
-    let mut message = "Tap the cross";
-    loop {
-        let mut taps = [(0, 0); 4];
-        for (tap, (x, y)) in taps.iter_mut().zip(targets(SCREEN)) {
-            ui::draw_target(display, Point::new(x, y), message).unwrap();
-            // It may still be touched, from the last tap or from startup.
-            touch.released().await;
-            *tap = touch.tap().await;
-        }
-        info!("Calibration taps: {}", taps);
-        if let Some(calibration) = Calibration::from_taps(taps, SCREEN) {
-            return calibration;
-        }
-        message = "Let's try that again";
-    }
-}
-
-pub struct Touch {
-    spi: Spi<'static, Blocking>,
-    cs: Output<'static>,
+struct Touch {
+    i2c: I2c<'static, Async>,
     /// Low while the screen is touched.
-    irq: Input<'static, Async>,
+    int: Input<'static, Async>,
+    /// Dropping it would let go of the pin.
+    _rst: Output<'static>,
 }
 
 impl Touch {
-    pub fn new(pins: Pins, spi: Peri<'static, SPI1>) -> Self {
-        let mut config = spi::Config::default();
+    async fn new(pins: Pins, i2c: Peri<'static, I2C1>) -> Self {
+        let mut rst = Output::new(pins.rst, Level::Low);
+        Timer::after(RESET).await;
+        rst.set_high();
+        Timer::after(STARTUP).await;
+
+        let mut config = i2c::Config::default();
         config.frequency = Hertz(FREQUENCY);
+        config.timeout = TIMEOUT;
         let mut touch = Self {
-            spi: unwrap!(Spi::new_blocking(
-                spi, pins.clk, pins.mosi, pins.miso, config
-            )),
-            cs: Output::new(pins.cs, Level::High),
-            irq: Input::new_async(pins.irq, Irqs, Pull::Up),
+            i2c: I2c::new(i2c, pins.scl, pins.sda, I2cIrqs, config),
+            int: Input::new_async(pins.int, Irqs, Pull::Up),
+            _rst: rst,
         };
-        // Makes sure that the touch interrupt is on.
-        touch.read(READ_X);
+        let mode = [INTERRUPT_MODE, LOW_WHILE_TOUCHED];
+        // The footswitches and the knob still work without it.
+        if let Err(error) = touch.i2c.write(ADDRESS, &mode).await {
+            warn!("The touch controller doesn't respond: {:?}", error);
+        }
         touch
     }
 
-    /// Whether the screen is being held, and not just brushed.
-    pub async fn is_held(&mut self) -> bool {
-        with_timeout(HOLD, self.irq.wait_for_high()).await.is_err()
-    }
-
-    /// Waits for a steady touch, and returns its raw position.
-    async fn tap(&mut self) -> Raw {
+    /// Waits for a touch, and returns where it is.
+    async fn pressed(&mut self) -> Point {
         loop {
-            self.irq.wait_for_low().await;
-            Timer::after(DEBOUNCE).await;
-            if let Some(raw) = self.position() {
-                return raw;
+            self.int.wait_for_low().await;
+            if let Some(point) = self.position().await {
+                return point;
             }
+            // Leaves time for the other tasks if the pin stays low.
+            Timer::after(MOVE_INTERVAL).await;
         }
     }
 
-    /// The raw position of a touch, if there is one.
-    fn position(&mut self) -> Option<Raw> {
-        if self.irq.is_high() {
+    /// Where the screen is touched, if it is.
+    async fn position(&mut self) -> Option<Point> {
+        let mut data = [0; 5];
+        if let Err(error) = self.i2c.write_read(ADDRESS, &[TOUCHES], &mut data).await {
+            warn!("Couldn't read the touch controller: {:?}", error);
             return None;
         }
-        let x = self.read(READ_X);
-        let y = self.read(READ_Y);
-        // Readings are meaningless if it was let go in the meantime.
-        self.irq.is_low().then_some((x, y))
-    }
-
-    /// Waits until the screen has stayed untouched for a while.
-    async fn released(&mut self) {
-        released(&mut self.irq).await;
-    }
-
-    /// Takes the median of a few readings, as single ones are noisy.
-    fn read(&mut self, control: u8) -> u16 {
-        let mut samples = [0; SAMPLES];
-        for sample in &mut samples {
-            let mut data = [control, 0, 0];
-            self.cs.set_low();
-            unwrap!(self.spi.blocking_transfer_in_place(&mut data));
-            self.cs.set_high();
-            // One busy bit, twelve bits of data, then three of padding.
-            *sample = u16::from_be_bytes([data[1], data[2]]) >> 3 & 0xFFF;
+        let [touches, x_high, x_low, y_high, y_low] = data;
+        // It follows up to two fingers. Other numbers aren't valid.
+        if !matches!(touches & 0x0F, 1 | 2) {
+            return None;
         }
-        samples.sort_unstable();
-        samples[SAMPLES / 2]
+        // The high bytes also hold the kind of event and the finger's number.
+        let x = u16::from_be_bytes([x_high & 0x0F, x_low]);
+        let y = u16::from_be_bytes([y_high & 0x0F, y_low]);
+        Some(to_screen(x.into(), y.into()))
     }
+}
+
+/// The controller's positions are in pixels, but for the screen in portrait. This
+/// has to match the orientation in `display.rs`.
+fn to_screen(x: i32, y: i32) -> Point {
+    let (width, height) = (ui::SCREEN.width as i32, ui::SCREEN.height as i32);
+    Point::new((width - 1 - y).clamp(0, width - 1), x.clamp(0, height - 1))
 }

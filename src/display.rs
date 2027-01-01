@@ -15,6 +15,7 @@ use embassy_sync::signal::Signal;
 use embassy_time::Delay;
 use embedded_hal_bus::spi::{ExclusiveDevice, NoDelay};
 use mipidsi::Builder;
+use mipidsi::dcs::InterfaceExt;
 use mipidsi::interface::SpiInterface;
 use mipidsi::models::ST7796;
 use mipidsi::options::{ColorOrder, Orientation, Rotation};
@@ -25,6 +26,37 @@ use crate::INPUT_CAPACITY;
 use crate::commands::Requests;
 
 const FREQUENCY: u32 = 62_500_000;
+
+/// The panel's voltages and gamma curves, as commands and their parameters. `mipidsi`
+/// leaves them at the chip's defaults. These are from LCDwiki's demo for the MSP4031,
+/// except that it sends the parameter of `C2` as a command, by mistake.
+const PANEL_SETTINGS: [(u8, &[u8]); 9] = [
+    // Unlocks the commands below.
+    (0xF0, &[0xC3]),
+    (0xF0, &[0x96]),
+    // VCOM: 1 V.
+    (0xC5, &[0x1C]),
+    // Timing of the source and gate drivers.
+    (0xE8, &[0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33]),
+    // Driving current: low for the source, high for gamma.
+    (0xC2, &[0xA7]),
+    // Positive and negative gamma.
+    (
+        0xE0,
+        &[
+            0xF0, 0x09, 0x13, 0x12, 0x12, 0x2B, 0x3C, 0x44, 0x4B, 0x1B, 0x18, 0x17, 0x1D, 0x21,
+        ],
+    ),
+    (
+        0xE1,
+        &[
+            0xF0, 0x09, 0x13, 0x0C, 0x0D, 0x27, 0x3B, 0x44, 0x4D, 0x0B, 0x17, 0x17, 0x1D, 0x21,
+        ],
+    ),
+    // Locks them again.
+    (0xF0, &[0x3C]),
+    (0xF0, &[0x69]),
+];
 
 type Bus = ExclusiveDevice<Spi<'static, Blocking>, Output<'static>, NoDelay>;
 type Interface = SpiInterface<'static, Bus, Output<'static>>;
@@ -57,13 +89,15 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
         // The size before rotation.
         .display_size(ui::SCREEN.height as u16, ui::SCREEN.width as u16)
         .color_order(ColorOrder::Bgr)
-        .orientation(
-            Orientation::new()
-                .rotate(Rotation::Deg270)
-                .flip_horizontal(),
-        )
+        .orientation(Orientation::new().rotate(Rotation::Deg90).flip_horizontal())
         .init(&mut Delay)
         .unwrap();
+    for (command, parameters) in PANEL_SETTINGS {
+        // SAFETY: these don't change anything that `mipidsi` keeps track of.
+        unsafe { display.dcs() }
+            .write_raw(command, parameters)
+            .unwrap();
+    }
     ui::clear(&mut display).unwrap();
     backlight.set_high();
     // Dropping it would turn it off.

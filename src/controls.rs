@@ -20,7 +20,7 @@ bind_interrupts!(struct PioIrqs {
 });
 
 /// How long something has to be pressed, or let go, for it to count.
-pub const DEBOUNCE: Duration = Duration::from_millis(20);
+const DEBOUNCE: Duration = Duration::from_millis(20);
 /// How long a press is a short one.
 pub const LONG_PRESS: Duration = Duration::from_millis(500);
 /// Clicks of the knob that follow each other within this time are fast.
@@ -87,7 +87,7 @@ async fn run_button(
 
 /// Waits until a pin that's low while something is pressed has stayed high for a
 /// while.
-pub async fn released(pin: &mut Input<'static, Async>) {
+async fn released(pin: &mut Input<'static, Async>) {
     loop {
         pin.wait_for_high().await;
         if with_timeout(DEBOUNCE, pin.wait_for_low()).await.is_err() {

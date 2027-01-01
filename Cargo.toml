@@ -14,7 +14,6 @@ bench = false
 [dependencies]
 amp-list = { path = "crates/amp-list" }
 spark-protocol = { path = "crates/spark-protocol" }
-touch-calibration = { path = "crates/touch-calibration" }
 ui = { path = "crates/ui" }
 
 embassy-executor = { version = "0.10", features = ["defmt"] }

@@ -104,24 +104,6 @@ pub fn clear<D: DrawTarget<Color = Rgb565>>(display: &mut D) -> Result<(), D::Er
     display.clear(BACKGROUND)
 }
 
-/// Draws a cross to tap, for calibrating the touch screen.
-pub fn draw_target<D: DrawTarget<Color = Rgb565>>(
-    display: &mut D,
-    target: embedded_graphics::geometry::Point,
-    message: &str,
-) -> Result<(), D::Error> {
-    clear(display)?;
-    let cross = ZStack::new((Rectangle.frame_sized(31, 3), Rectangle.frame_sized(3, 31)));
-    let view = ZStack::new((
-        label(message, BACKGROUND, NAME_FONTS),
-        cross.offset(target.x - 15, target.y - 15),
-    ))
-    .with_alignment(Alignment::TopLeading);
-    let (tree, _) = place(&view);
-    tree.render(&mut EmbeddedGraphicsRenderTarget::new(display), &TEXT);
-    Ok(())
-}
-
 pub fn button_color(is_active: bool) -> Rgb565 {
     if is_active { ACTIVE_BUTTON } else { BUTTON }
 }

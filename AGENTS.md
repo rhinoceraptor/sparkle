@@ -20,8 +20,6 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
   is tested on the host.
 - `crates/amp-list/`: which amps are nearby, which is selected, and which two have a
   link: a connection that's kept open. Also tested on the host.
-- `crates/touch-calibration/`: works out the touch calibration from four taps, and its
-  stored format. Also tested on the host.
 - `crates/ui/`: what's on the screen, and what tapping it, the footswitches and the
   knob do. Doesn't touch the hardware, so it's tested on the host, and can be rendered
   there. `lib.rs` has `Ui`, the state for one amp, which doesn't draw anything.
@@ -41,12 +39,11 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
   connected, to keep the list up to date.
 - `src/display.rs`: drives the 480x320 ST7796S over SPI0, and runs the user
   interface on it.
-- `src/touch.rs`: reads the XPT2046 resistive touch controller over SPI1, and
-  passes on touches. Also runs the calibration, on
-  the first start or if the screen is held during startup.
+- `src/touch.rs`: reads the FT6336U capacitive touch controller over I2C1, and
+  passes on touches. Its positions are in portrait pixels, so turning them has to match
+  the orientation in `display.rs`.
 - `src/controls.rs`: reads the footswitches and the knob, and tells short presses
   from long ones.
-- `src/storage.rs`: keeps the calibration in flash.
 - `cyw43-firmware/`: embedded at compile time. Keep it in git (flakes only see
   tracked files), along with its licence.
 
@@ -58,7 +55,7 @@ Run these in the dev shell (`direnv allow`, or `nix develop`).
     cargo run --release     # flash and log through a debug probe
     cargo usb               # flash in BOOTSEL mode, no logs
     cargo clippy --workspace -- -D warnings
-    cargo test -p amp-list -p spark-protocol -p touch-calibration -p ui \
+    cargo test -p amp-list -p spark-protocol -p ui \
         --target x86_64-unknown-linux-gnu
     nix flake check         # build, clippy, rustfmt and tests
     nix build               # result/sparkle.elf and result/sparkle.uf2
@@ -83,10 +80,8 @@ If the firmware is updated, take it from the pinned Embassy revision.
 
 - The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
   It was chosen during the port, and works on real hardware, except that the
-  footswitches and the knob haven't been tried yet.
-- Settings are kept in the last 4 KiB sector of flash, which `memory.x` leaves
-  out of the program's space. Only write to it while the radio is off: flash
-  writes stop everything else, interrupts included.
+  footswitches, the knob and the capacitive touch screen haven't been tried yet.
+- The display module has to run on 3.3V, as it pulls the I2C pins up to its supply.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels
   0 and 1 drive it. PIO1 follows the knob, whose CLK and DT need consecutive pins.
 - Drawing and display writes block the executor. Each time, everything is drawn in

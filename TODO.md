@@ -1,5 +1,7 @@
 # TODO
 
+- [ ] Try the capacitive touch screen on hardware: the direction of both axes, the
+      colors, and holding and dragging
 - [ ] Try the footswitches and the knob on hardware. They're implemented, and the
       wiring is in [README.md](README.md)
   - Six momentary footswitches, for the amp that's on the screen:

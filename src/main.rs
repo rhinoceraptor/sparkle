@@ -9,7 +9,6 @@ mod commands;
 mod controls;
 mod display;
 mod radio;
-mod storage;
 mod touch;
 
 use amp_list::LINKS;
@@ -25,8 +24,6 @@ use panic_probe as _;
 use ui::{Status, Update};
 
 use crate::commands::Requests;
-use crate::storage::Storage;
-use crate::touch::Touch;
 
 /// What to ask of the amp on each link.
 static REQUESTS: [Requests; LINKS] = [const { Requests::new() }; LINKS];
@@ -53,7 +50,7 @@ bind_interrupts!(struct Irqs {
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    let mut display = display::init(
+    let display = display::init(
         display::Pins {
             clk: p.PIN_18,
             mosi: p.PIN_19,
@@ -64,27 +61,6 @@ async fn main(spawner: Spawner) {
         },
         p.SPI0,
     );
-    let mut touch = Touch::new(
-        touch::Pins {
-            clk: p.PIN_10,
-            mosi: p.PIN_11,
-            miso: p.PIN_12,
-            cs: p.PIN_13,
-            irq: p.PIN_14,
-        },
-        p.SPI1,
-    );
-
-    // This comes before the radio starts, as saving would disturb it.
-    let mut storage = Storage::new(p.FLASH);
-    let calibration = match storage.load() {
-        Some(calibration) if !touch.is_held().await => calibration,
-        _ => {
-            let calibration = touch::calibrate(&mut touch, &mut display).await;
-            storage.save(calibration);
-            calibration
-        }
-    };
 
     spawner.spawn(unwrap!(display::run(
         display,
@@ -93,7 +69,16 @@ async fn main(spawner: Spawner) {
         &REQUESTS,
         &SELECTION
     )));
-    spawner.spawn(unwrap!(touch::run(touch, calibration, INPUTS.sender())));
+    spawner.spawn(unwrap!(touch::run(
+        touch::Pins {
+            sda: p.PIN_10,
+            scl: p.PIN_11,
+            rst: p.PIN_12,
+            int: p.PIN_14,
+        },
+        p.I2C1,
+        INPUTS.sender()
+    )));
     controls::start(
         spawner,
         controls::Pins {
