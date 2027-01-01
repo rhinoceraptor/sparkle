@@ -8,6 +8,7 @@ mod ble;
 mod commands;
 mod controls;
 mod display;
+mod leds;
 mod radio;
 mod touch;
 
@@ -24,6 +25,7 @@ use panic_probe as _;
 use ui::{Status, Update};
 
 use crate::commands::Requests;
+use crate::leds::Leds;
 
 /// What to ask of the amp on each link.
 static REQUESTS: [Requests; LINKS] = [const { Requests::new() }; LINKS];
@@ -62,8 +64,18 @@ async fn main(spawner: Spawner) {
         p.SPI0,
     );
 
+    let leds = Leds::new(leds::Pins {
+        led_1: p.PIN_0,
+        led_2: p.PIN_1,
+        led_3: p.PIN_13,
+        led_4: p.PIN_16,
+        led_5: p.PIN_26,
+        led_6: p.PIN_27,
+    });
+
     spawner.spawn(unwrap!(display::run(
         display,
+        leds,
         STATUS.receiver(),
         INPUTS.receiver(),
         &REQUESTS,

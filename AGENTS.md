@@ -42,6 +42,7 @@ Spark 2 and a Spark 40. [TODO.md](TODO.md) has what hasn't been tried yet.
 - `src/touch.rs`: reads the FT6336U capacitive touch controller over I2C1, and
   passes on touches. Its positions are in portrait pixels, so turning them has to match
   the orientation in `display.rs`.
+- `src/leds.rs`: drives the footswitches' LEDs. `Screens::lights` says which are on.
 - `src/controls.rs`: reads the footswitches and the knob, and tells short presses
   from long ones.
 - `cyw43-firmware/`: embedded at compile time. Keep it in git (flakes only see
@@ -80,8 +81,10 @@ If the firmware is updated, take it from the pinned Embassy revision.
 
 - The wiring is in [README.md](README.md). Keep it in step with `src/main.rs`.
   It was chosen during the port, and works on real hardware, except that the
-  footswitches and the knob haven't been tried yet.
-- The display module runs on 5V, for a brighter backlight. It pulls the I2C pins up to
+  footswitches, their LEDs and the knob haven't been tried yet. Only GP28 is free.
+- Power comes from USB, or from a 5V supply on VSYS, but never both at once: there's no
+  diode between them.
+- The display module runs on VSYS, about 5V, for a brighter backlight. It pulls the I2C pins up to
   its supply, so each needs a 22 kΩ resistor to ground. Without those, it has to run on
   3.3V.
 - GPIO 23, 24, 25 and 29 are wired to the wireless chip. PIO0 and DMA channels

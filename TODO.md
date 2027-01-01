@@ -1,7 +1,7 @@
 # TODO
 
-- [ ] Try the footswitches and the knob on hardware. They're implemented, and the
-      wiring is in [README.md](README.md)
+- [ ] Try the footswitches, their LEDs and the knob on hardware. They're
+      implemented, and the wiring is in [README.md](README.md)
   - Six momentary footswitches, for the amp that's on the screen:
 
     | Switch | Short press          | Long press |

@@ -1077,6 +1077,45 @@ fn pedals_switch_effects_in_every_view() {
 }
 
 #[test]
+fn lights_follow_the_effects() {
+    assert_eq!(Screens::new().lights(), [false; PEDALS]);
+
+    let mut tester = Tester::connected();
+    let mut expected = [true, false, true, true, false, false];
+    assert_eq!(tester.screens.lights(), expected);
+    for number in 0..PEDALS {
+        let Some(Action::Send(command)) = tester.pedal(Pedal::Short(number)) else {
+            panic!("pedal {number} does nothing");
+        };
+        // Only once the amp has done it.
+        assert_eq!(tester.screens.lights(), expected);
+        tester.show(Status::Done(command));
+        expected[number] = !expected[number];
+        assert_eq!(tester.screens.lights(), expected);
+    }
+    let (model, is_on) = (id("Booster"), true);
+    tester.show(Status::Received(Message::EffectSwitched { model, is_on }));
+    assert!(tester.screens.lights()[2]);
+
+    tester.show(Status::Waiting);
+    assert_eq!(tester.screens.lights(), [false; PEDALS]);
+}
+
+#[test]
+fn lights_are_for_the_amp_thats_shown() {
+    let mut screens = two_amps();
+    let first = screens.lights();
+    screens.show(Update::Link(1, Status::Done(switch("Booster", false))));
+    assert_eq!(screens.lights(), first);
+    screens.show(amps(1));
+    let mut second = first;
+    second[2] = false;
+    assert_eq!(screens.lights(), second);
+    screens.show(amps(0));
+    assert_eq!(screens.lights(), first);
+}
+
+#[test]
 fn holding_pedals_selects_presets_and_the_tuner() {
     let mut tester = Tester::connected();
     for number in 0..4 {

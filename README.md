@@ -47,7 +47,7 @@ The knob depends on what's on the screen:
   hold it to go back.
 
 It works with a Spark 2 and a Spark 40. Storing presets hasn't been confirmed on
-either yet, and neither have the footswitches and the knob.
+either yet, and neither have the footswitches, their LEDs and the knob.
 
 ## Wiring
 
@@ -58,7 +58,7 @@ physical pin number on the Pico.
 
 | Display   | Pico        | Pin | Purpose                                |
 | --------- | ----------- | --- | -------------------------------------- |
-| VCC       | VBUS        | 40  | Power, 5V                              |
+| VCC       | VSYS        | 39  | Power, about 5V                        |
 | GND       | GND         | 38  | Ground                                 |
 | LCD_CS    | GP17        | 22  | Display select                         |
 | LCD_RST   | GP21        | 27  | Display reset                          |
@@ -75,11 +75,11 @@ physical pin number on the Pico.
 
 Before connecting it, check your module's documentation:
 
-- **VCC:** the backlight is brighter at 5V than at 3.3V. VBUS only has 5V while the
-  Pico is powered over USB.
+- **VCC:** the backlight is brighter at 5V than at 3.3V. VSYS has about 5V with either
+  way of [powering it](#power).
 - **Resistors:** the MSP4031 pulls CTP_SDA and CTP_SCL up to VCC through 10 kΩ, which
   would put 5V on the Pico's pins. Add a 22 kΩ resistor between CTP_SDA and ground, and
-  another between CTP_SCL and ground, to bring them down to about 3.4V. 20 kΩ also
+  another between CTP_SCL and ground, to bring them down to between 3.2V and 3.4V. 20 kΩ also
   works. Before connecting them to the Pico, measure both with the power on: they
   shouldn't be above 3.6V.
 - **Without the resistors:** connect VCC to 3V3(OUT) (pin 36) instead. The backlight is
@@ -105,6 +105,25 @@ share a ground wire.
 | 6          | GP7  | 10  |
 | All        | GND  | 8   |
 
+Each footswitch can have an LED, which is on while its effect is, for the amp that's on
+the screen. Connect each pin to a resistor, the resistor to the LED's long leg, and its
+short leg to ground. The LEDs can share a ground wire.
+
+| LED of footswitch | Shows      | Pico | Pin |
+| ----------------- | ---------- | ---- | --- |
+| 1                 | Gate       | GP0  | 1   |
+| 2                 | Compressor | GP1  | 2   |
+| 3                 | Drive      | GP13 | 17  |
+| 4                 | Modulation | GP16 | 21  |
+| 5                 | Delay      | GP26 | 31  |
+| 6                 | Reverb     | GP27 | 32  |
+| All               |            | GND  | 3   |
+
+- **Resistors:** each LED needs its own. Use 330 Ω for red, orange or yellow. Blue, white
+  and bright green ones need more voltage, so use 100 Ω if they're too dim with 330 Ω.
+- Use plain LEDs. Those sold for 5V or 12V have a resistor inside, and would be dim or
+  stay off.
+
 The knob is a rotary encoder module, such as the KY-040:
 
 | Knob       | Pico     | Pin | Purpose  |
@@ -127,6 +146,25 @@ wireless chip.
 Raspberry pi pico pinout:
 https://www.raspberrypi.com/documentation/microcontrollers/pico-series.html
 
+## Power
+
+Use one of these, and **never both at the same time**:
+
+- **USB:** plug it into the Pico.
+- **A 5V power supply:** connect + to VSYS (pin 39), and - to GND (pin 38). It has to be
+  a regulated 5V supply, and 1A is plenty. Guitar pedal supplies are usually 9V, which
+  would damage the Pico.
+
+Nothing keeps the two apart, so with both connected, USB could push power into the
+supply. Disconnect the supply before plugging in USB to flash. A debug probe is fine with
+either, as long as it doesn't power the Pico.
+
+To make it safe to connect both, put a 1A Schottky diode, such as a 1N5817, between the
+supply's + and VSYS, with the stripe towards the Pico. The small 1N4148 diodes used in
+keyboards can't handle the current.
+
+Don't connect a supply to VBUS (pin 40), which is wired directly to the USB port.
+
 ## Building and flashing
 
 Run `direnv allow` once, or use `nix develop`. Then:
@@ -134,6 +172,8 @@ Run `direnv allow` once, or use `nix develop`. Then:
     cargo run --release     # flash and log through a debug probe
     cargo usb               # flash over USB, holding BOOTSEL while plugging in
     nix build               # build result/sparkle.elf and result/sparkle.uf2
+
+Disconnect the 5V power supply before plugging in USB. See [Power](#power).
 
 ## Drawing symbols
 

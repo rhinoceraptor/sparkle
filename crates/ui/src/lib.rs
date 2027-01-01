@@ -608,6 +608,14 @@ impl Ui {
         self.tone.iter().flat_map(move |tone| settings(tone, slot))
     }
 
+    /// Whether the effect of each footswitch is on. None are without an amp.
+    fn lights(&self) -> [bool; PEDALS] {
+        EFFECTS.map(|slot| {
+            let tone = self.tone.as_ref();
+            tone.is_some_and(|tone| tone.effect(slot).is_on)
+        })
+    }
+
     fn toggle(&self, slot: Slot) -> Option<Command> {
         let effect = self.tone.as_ref()?.effect(slot);
         Some(Command::SwitchEffect {

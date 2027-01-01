@@ -1,4 +1,5 @@
-//! Drives the 480x320 ST7796S display, and runs the user interface on it.
+//! Drives the 480x320 ST7796S display, and runs the user interface on it, and on the
+//! footswitches' LEDs.
 
 use amp_list::LINKS;
 use defmt::{unwrap, warn};
@@ -24,6 +25,7 @@ use ui::{Action, Canvas, Input, Screens, Update};
 
 use crate::INPUT_CAPACITY;
 use crate::commands::Requests;
+use crate::leds::Leds;
 
 const FREQUENCY: u32 = 62_500_000;
 
@@ -108,6 +110,7 @@ pub fn init(pins: Pins, spi: Peri<'static, SPI0>) -> Display {
 #[embassy_executor::task]
 pub async fn run(
     mut display: Display,
+    mut leds: Leds,
     updates: Receiver<'static, CriticalSectionRawMutex, Update, 4>,
     inputs: Receiver<'static, CriticalSectionRawMutex, Input, INPUT_CAPACITY>,
     requests: &'static [Requests; LINKS],
@@ -118,6 +121,7 @@ pub async fn run(
     let canvas = CANVAS.take();
     let mut screens = Screens::new();
     loop {
+        leds.show(screens.lights());
         // Drawing takes longer than anything else, so catch up first.
         if updates.is_empty() && inputs.is_empty() {
             screens.draw(canvas, &mut display).unwrap();

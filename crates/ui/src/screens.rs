@@ -7,7 +7,7 @@ use embedded_graphics::prelude::DrawTarget;
 use spark_protocol::AmpName;
 
 use crate::button::Buttons;
-use crate::{Action, Canvas, Input, NEXT_AMP, Status, Touch, Ui, views};
+use crate::{Action, Canvas, Input, NEXT_AMP, PEDALS, Status, Touch, Ui, views};
 
 /// Something that happened, which may have to be shown.
 #[derive(Clone)]
@@ -62,6 +62,12 @@ impl Screens {
         display: &mut D,
     ) -> Result<(), D::Error> {
         views::draw(self.shown(), &self.names, self.selected, canvas, display)
+    }
+
+    /// Which footswitches' LEDs should be on: those whose effect is, on the amp that's
+    /// shown.
+    pub fn lights(&self) -> [bool; PEDALS] {
+        self.shown().lights()
     }
 
     fn shown(&self) -> &Ui {
